@@ -3,6 +3,7 @@ package toolplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -111,23 +112,102 @@ func TestSandboxBindsBrokersAndThrowawayScratch(t *testing.T) {
 	}
 }
 
-func TestSandboxShowsHostTmpAndScratchesUnderRun(t *testing.T) {
-	argv := SandboxArgvFor("ls /tmp", time.Minute, "")
-	var home, tmpdir string
-	for _, a := range argv {
-		if strings.HasPrefix(a, "PrivateTmp") {
-			t.Errorf("argv has %q; the host /tmp must stay visible", a)
-		}
-		if v, ok := strings.CutPrefix(a, "Environment=HOME="); ok {
-			home = v
-		}
-		if v, ok := strings.CutPrefix(a, "Environment=TMPDIR="); ok {
-			tmpdir = v
+func TestSandboxGivesWritableTmpWithHostEntriesReadOnly(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"/tmp", "/var/tmp"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for name, v := range map[string]string{"HOME": home, "TMPDIR": tmpdir} {
-		if v != "/run" && !strings.HasPrefix(v, "/run/") {
-			t.Errorf("%s = %q; scratch must live in the memory-backed /run", name, v)
+	for _, f := range []string{"/tmp/hosts.txt", "/tmp/a:b", "/var/tmp/dnf.cache"} {
+		if err := os.WriteFile(filepath.Join(root, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"/tmp/zookeeper", "/tmp/systemd-private-abc-httpd.service-x"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/etc/shadow", filepath.Join(root, "/tmp/link")); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", filepath.Join(root, "/tmp/sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	old := sandboxHostRoot
+	sandboxHostRoot = root
+	defer func() { sandboxHostRoot = old }()
+	argv := SandboxArgvFor("ls /tmp", time.Minute, "")
+	joined := strings.Join(argv, "\n") + "\n"
+
+	for _, want := range []string{
+		"TemporaryFileSystem=/tmp:mode=1777,size=" + sandboxTmpSize,
+		"TemporaryFileSystem=/var/tmp:mode=1777,size=" + sandboxTmpSize,
+		"BindReadOnlyPaths=-/tmp/hosts.txt", "BindReadOnlyPaths=-/tmp/zookeeper",
+		"BindReadOnlyPaths=-/var/tmp/dnf.cache",
+		"Environment=HOME=/tmp", "Environment=TMPDIR=/tmp",
+	} {
+		if !strings.Contains(joined, want+"\n") {
+			t.Errorf("sandbox lacks %s", want)
+		}
+	}
+	for _, bad := range []string{"/tmp/a:b", "systemd-private", "/tmp/link", "/tmp/sock", root} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("argv carries %s; only plain host files and directories may show through", bad)
+		}
+	}
+	for _, a := range argv {
+		if strings.HasPrefix(a, "PrivateTmp") {
+			t.Errorf("argv has %q; host /tmp entries must stay visible", a)
+		}
+	}
+}
+
+func TestSandboxBindsAtMostMaxTmpEntries(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < maxTmpBinds+10; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(tmpEntries(root)); n != maxTmpBinds {
+		t.Errorf("bound %d entries, want %d", n, maxTmpBinds)
+	}
+}
+
+func TestSandboxCausedErrorsCarryANote(t *testing.T) {
+	r, _, _ := newTestRegistry(t)
+	for out, want := range map[string]bool{
+		"mktemp: failed to create file via template '/tmp/x.XXXXXX': Read-only file system":                            true,
+		"/usr/sbin/hex_tuning: line 35: $TUNING_TMPFILE: ambiguous redirect\n/bin/bash: /tmp/a: Read-only file system": true,
+		"touch: cannot touch '/etc/x': Read-only file system":                                                          true,
+		"curl: (7) Failed to connect to 10.0.0.1 port 80: Network is unreachable":                                      true,
+		"ping: connect: Network is unreachable":                                                                        true,
+		"total 4\n-rw-r--r-- 1 root root 0 hosts.txt":                                                                  false,
+		// Log contents are evidence about the node, never a sandbox artifact.
+		`ts=2026-12-03T01:02:03Z lvl=error msg="failed to send email" err="dial tcp 10.32.1.210:2525: connect: connection refused"`: false,
+		"Dec 03 01:02:03 c1 kernel: EXT4-fs error (device sda2): Read-only file system":                                             false,
+		"2026-12-03 01:02:03 ERROR mysqld: write failed: Read-only file system":                                                     false,
+		"Dec 03 01:02:03 c1 chronyd[812]: Could not resolve host ntp.example: Network is unreachable":                               false,
+		"ping: c1: Name or service not known":                                                                                       false,
+		"curl: (7) Failed to connect to 127.0.0.1 port 9090: Connection refused":                                                    false,
+	} {
+		r.run = func(ctx context.Context, argv []string, maxBytes int) ([]byte, error) {
+			return []byte(out), errors.New("exit status 1")
+		}
+		got, err := r.Call(context.Background(), "shell_read", map[string]string{"command": "x"})
+		if err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		if has := strings.Contains(string(got), "[sandbox note:"); has != want {
+			t.Errorf("%q: note present = %v, want %v", out, has, want)
+		}
+		if !strings.HasPrefix(string(got), out) {
+			t.Errorf("%q: the command's own output must come first", out)
 		}
 	}
 }

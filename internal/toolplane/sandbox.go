@@ -37,9 +37,9 @@ var sandboxHidden = []string{
 var sandboxKeyrings = []string{"/var/lib/ceph/*/*keyring", "/var/lib/ceph/*/*/*keyring"}
 
 // SandboxArgv is the argv that runs command in ADR 0018's read-only sandbox:
-// a transient systemd unit with a read-only filesystem (host /tmp included),
-// scratch only in a memory-backed /run with the host's state markers bound
-// read-only over it,
+// a transient systemd unit with a read-only filesystem, writable throwaway
+// scratch in memory-backed /tmp, /var/tmp and /run with the host's entries
+// bound read-only over it,
 // read-only block devices, no network, only the read-only DAC capability,
 // setuid ignored, and credentials and control sockets hidden. No network because CubeCOS runs Ceph with cephx off, so any
 // networked read could also write; network reads are declared tools.
@@ -55,10 +55,48 @@ var SandboxBrokerDir string
 // write lock files and scratch there, and the host never sees it.
 var sandboxScratch = []string{"/run", "/var/support"}
 
+// sandboxTmpRoots are the host temp directories replaced by a size-capped
+// writable tmpfs; tools such as hex_tuning mktemp there. The host's own
+// entries are bound read-only over it so reads like /tmp/zookeeper still work.
+var sandboxTmpRoots = []string{"/tmp", "/var/tmp"}
+
+// sandboxTmpSize caps each scratch temp tmpfs.
+const sandboxTmpSize = "64M"
+
+// maxTmpBinds bounds how many host temp entries one run binds.
+const maxTmpBinds = 256
+
+// tmpEntries lists root's top-level files and directories to bind read-only
+// into the scratch copy: no symlinks, sockets, other units' private temp or
+// names systemd's path lists cannot carry.
+func tmpEntries(root string) []string {
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		name := e.Name()
+		if strings.HasPrefix(name, "systemd-private-") || strings.ContainsAny(name, ": \t\n\\\"'") {
+			continue
+		}
+		if t := e.Type(); t != 0 && !t.IsDir() {
+			continue
+		}
+		out = append(out, filepath.Join(root, name))
+		if len(out) == maxTmpBinds {
+			break
+		}
+	}
+	return out
+}
+
 // sandboxRunRoot and sandboxRunFiles name the host /run files bound read-only
 // over the scratch /run: CubeCOS state markers, health stamps and pid files.
 // An allowlist, because /run also holds control sockets and key files.
 var (
+	// sandboxHostRoot prefixes the host temp roots; tests point it elsewhere.
+	sandboxHostRoot = ""
 	sandboxRunRoot  = "/run"
 	sandboxRunFiles = []string{"cube_*", "health_*", "hex_*", "*.pid", "*_done", "is_sshable_*"}
 )
@@ -106,15 +144,21 @@ func SandboxArgvFor(command string, timeout time.Duration, callID string) []stri
 		"ProtectKernelModules=yes",
 		"ProtectControlGroups=yes",
 		"RestrictSUIDSGID=yes",
-		// The host /tmp is read-only here; scratch goes to the /run tmpfs.
-		"Environment=HOME=/run",
-		"Environment=TMPDIR=/run",
+		// Scratch goes to the throwaway /tmp tmpfs.
+		"Environment=HOME=/tmp",
+		"Environment=TMPDIR=/tmp",
 		// No network here, so make the ceph CLI give up in seconds.
 		`Environment="CEPH_ARGS=--client_mount_timeout=3"`,
 		fmt.Sprintf("RuntimeMaxSec=%d", int(timeout.Seconds())),
 	}
 	for _, d := range sandboxScratch {
 		props = append(props, "TemporaryFileSystem="+d)
+	}
+	for _, d := range sandboxTmpRoots {
+		props = append(props, "TemporaryFileSystem="+d+":mode=1777,size="+sandboxTmpSize)
+		for _, p := range tmpEntries(sandboxHostRoot + d) {
+			props = append(props, "BindReadOnlyPaths=-"+strings.TrimPrefix(p, sandboxHostRoot))
+		}
 	}
 	// A memory-only journal lives under /run/log; keep it readable.
 	props = append(props, "BindReadOnlyPaths=-/run/log")
