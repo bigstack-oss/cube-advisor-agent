@@ -360,13 +360,14 @@ curl -sS --max-time 90 --unix-socket "$S" -H "$H" -X "$1" -G http://broker/get -
 #                                       on loopback or a node/VIP: [/INDEX]/_search, _count, _msearch,
 #                                       _validate/query, _analyze, or /_cluster/allocation/explain; e.g.
 #   net-ro http --post '{"index":"IDX","shard":0,"primary":true}' http://127.0.0.1:9200/_cluster/allocation/explain
+#   net-ro http 'http://127.0.0.1:8086/query?db=events&q=select+...'   InfluxDB: SELECT/SHOW only
 #   net-ro ping HOST [-c N]             N up to 20, default 3
 #   net-ro dns NAME                     addresses, each marked in or outside the cluster
 # zk sends exactly 4 bytes; --newline sends "CMD\n" like echo CMD | nc.
 # --repeat N (up to 1000) prints empty/non-empty counts and timings instead of the reply.
 S=` + dir + `/net.sock
 H="` + CallHeader + `: ${ADVISOR_CALL_ID:-}"
-[ $# -gt 0 ] || { sed -n '2,13p' "$0" >&2; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,14p' "$0" >&2; exit 2; }
 python3 -c 'import json,sys; print(json.dumps({"args": sys.argv[1:]}))' "$@" |
   curl -sS --max-time 90 --unix-socket "$S" -H "$H" -H 'Content-Type: application/json' --data-binary @- http://broker/run
 `

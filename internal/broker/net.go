@@ -390,6 +390,9 @@ func ParseNetArgs(args []string) (NetRequest, error) {
 			return NetRequest{}, err
 		}
 		req.URL, req.Host = u, u.Hostname()
+		if err := checkInfluxQuery(u); err != nil {
+			return NetRequest{}, err
+		}
 		if req.Body != "" {
 			if req.Head {
 				return NetRequest{}, errors.New("--head and --post do not go together")
@@ -452,6 +455,49 @@ func checkProbeURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%q is not a host name or address", u.Hostname())
 	}
 	return u, nil
+}
+
+// influxWrite are InfluxQL keywords that change data or access; a /query
+// carrying one is refused.
+var influxWrite = []string{"into", "drop", "delete", "create", "alter", "grant", "revoke", "kill", "set"}
+
+// checkInfluxQuery lets an InfluxDB 1.x /query through only with SELECT or
+// SHOW statements (e.g. the health events in db=events).
+func checkInfluxQuery(u *url.URL) error {
+	if strings.TrimSuffix(u.Path, "/") != "/query" {
+		return nil
+	}
+	v, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return fmt.Errorf("/query: bad query string: %v", err)
+	}
+	if len(v["q"]) != 1 {
+		return errors.New("/query takes exactly one q= with SELECT or SHOW statements")
+	}
+	q := strings.ToLower(v["q"][0])
+	n := 0
+	for _, st := range strings.Split(q, ";") {
+		f := strings.Fields(st)
+		if len(f) == 0 {
+			continue
+		}
+		if f[0] != "select" && f[0] != "show" {
+			return fmt.Errorf("/query reads only: %q is not a SELECT or SHOW statement", f[0])
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New("/query takes exactly one q= with SELECT or SHOW statements")
+	}
+	words := strings.FieldsFunc(q, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_')
+	})
+	for _, w := range words {
+		if slices.Contains(influxWrite, w) {
+			return fmt.Errorf("/query reads only: %q is refused", strings.ToUpper(w))
+		}
+	}
+	return nil
 }
 
 // readPostSuffixes are the OpenSearch/Elasticsearch query endpoints net-ro
@@ -719,6 +765,9 @@ func (s *Server) netHTTP(ctx context.Context, g NetGuard, req NetRequest) ([]byt
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if req.Body != "" {
 				return &netRefusal{"refused: --post does not follow redirects"}
+			}
+			if err := checkInfluxQuery(r.URL); err != nil {
+				return &netRefusal{"refused: redirect: " + err.Error()}
 			}
 			if r.URL.Scheme == "https" {
 				usedTLS = true

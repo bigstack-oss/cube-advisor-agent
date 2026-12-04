@@ -530,3 +530,54 @@ func TestHTTPPostSendsTheBodyOnlyToNodeLocalTargets(t *testing.T) {
 		t.Errorf("%d POSTs reached the server, want 1", got)
 	}
 }
+
+// InfluxDB 1.x /query passes only SELECT or SHOW (the health events a
+// repair's dispatcher writes, cubecos#2429).
+func TestHTTPInfluxQueryOnlyReads(t *testing.T) {
+	const base = "http://127.0.0.1:8086/query?db=events&q="
+	for _, q := range []string{
+		"select+component,code,description,node,detail+from+health+where+time>now()-1d+and+description=~/fixing|checking/+order+by+time+desc+limit+50",
+		"SELECT+*+FROM+health+WHERE+component=%27zookeeper%27+LIMIT+5",
+		"show+measurements",
+		"show+databases%3Bselect+*+from+health+limit+1",
+	} {
+		if _, err := ParseNetArgs([]string{"http", base + q}); err != nil {
+			t.Errorf("%s refused: %v", q, err)
+		}
+	}
+	if _, err := ParseNetArgs([]string{"http", "http://127.0.0.1:9200/_search?q=drop"}); err != nil {
+		t.Errorf("a non-/query path was checked as InfluxQL: %v", err)
+	}
+	for _, q := range []string{
+		"drop+database+events",
+		"DROP+MEASUREMENT+health",
+		"delete+from+health",
+		"select+*+into+copy+from+health",
+		"select+*+from+health%3Bdrop+database+events",
+		"create+database+x",
+		"alter+retention+policy+autogen+on+events+duration+1h",
+		"grant+all+to+bob",
+		"kill+query+1",
+		"set+password+for+bob+%3D+%27x%27",
+		"",
+		"select+1&q=drop+database+events",
+	} {
+		if r, err := ParseNetArgs([]string{"http", base + q}); err == nil {
+			t.Errorf("%q passed as %+v", q, r)
+		}
+	}
+	if _, err := ParseNetArgs([]string{"http", "--post", `{}`, "http://127.0.0.1:8086/query?q=show+databases"}); err == nil {
+		t.Error("POST to /query passed")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hop" {
+			http.Redirect(w, r, "/query?q=drop+database+events", http.StatusFound)
+			return
+		}
+		fmt.Fprintf(w, "%s %s", r.Method, r.URL.RawQuery)
+	}))
+	t.Cleanup(srv.Close)
+	if out, err := run(t, netServer(), "http", srv.URL+"/hop"); err == nil || strings.Contains(out, "drop") {
+		t.Errorf("redirect to a write /query followed: %q %v", out, err)
+	}
+}
