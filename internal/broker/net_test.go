@@ -400,8 +400,18 @@ func TestNetClientReachesTheBroker(t *testing.T) {
 		t.Fatalf("net-ro zk: %q %v", out, err)
 	}
 	out, _ = exec.Command(filepath.Join(dir, "bin", "net-ro")).CombinedOutput()
-	if !strings.Contains(string(out), "net-ro zk HOST") {
+	if !strings.Contains(string(out), "net-ro zk HOST") || !strings.Contains(string(out), "_cluster/allocation/explain") {
 		t.Errorf("usage: %q", out)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s %s %s", r.Method, r.URL.Path, b)
+	}))
+	t.Cleanup(srv.Close)
+	body := `{"index":"logs","shard":0,"primary":true}`
+	out, err = exec.Command(filepath.Join(dir, "bin", "net-ro"), "http", "--post", body, srv.URL+"/_cluster/allocation/explain").CombinedOutput()
+	if err != nil || !strings.HasSuffix(string(out), "POST /_cluster/allocation/explain "+body) {
+		t.Errorf("net-ro http --post: %q %v", out, err)
 	}
 }
 
@@ -427,5 +437,147 @@ func TestHTTPSAnswersSayTLSIsNotVerified(t *testing.T) {
 				t.Errorf("%v: %q %v", args, out, err)
 			}
 		}
+	}
+}
+
+func TestHTTPPostOnlyToOpenSearchReadQueries(t *testing.T) {
+	ok := map[string]string{
+		"http://127.0.0.1:9200/_cluster/allocation/explain": `{"index":"logs-20261203-su","shard":0,"primary":true}`,
+		"http://localhost:9200/_search?size=1":               `{"query":{"match_all":{}}}`,
+		"http://127.0.0.1:9200/logs-*,audit/_search":         `{"size":0}`,
+		"http://127.0.0.1:9200/_all/_count":                  `{}`,
+		"http://127.0.0.1:9200/logs/_validate/query/":        `{"query":{"term":{"a":1}}}`,
+		"http://127.0.0.1:9200/_analyze":                     `{"text":"a b"}`,
+		"http://127.0.0.1:9200/logs/_msearch":                "{}\n{\"query\":{\"match_all\":{}}}\n",
+	}
+	for u, body := range ok {
+		r, err := ParseNetArgs([]string{"http", "--post", body, u})
+		if err != nil || r.Body != body {
+			t.Errorf("%s refused: %v", u, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/_cluster/settings"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/logs/_delete_by_query"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/logs/_update_by_query"},
+		{"http", "--post", `{"a":1}`, "http://127.0.0.1:9200/logs/_doc"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/logs/_doc/_search/x"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/_plugins/_sql/_search"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/_delete_by_query/_search"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/.opendistro_security/_search"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/a/../_cluster/settings"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/a%2F_bulk/_search"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/logs/_cluster/allocation/explain"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/_search/template"},
+		{"http", "--post", `{}`, "http://127.0.0.1:9200/_search/scroll"},
+		{"http", "--post", `not json`, "http://127.0.0.1:9200/_search"},
+		{"http", "--post", "{}\nnope\n", "http://127.0.0.1:9200/_msearch"},
+		{"http", "--post", "", "http://127.0.0.1:9200/_search"},
+		{"http", "http://127.0.0.1:9200/_search", "--post"},
+		{"http", "--head", "--post", `{}`, "http://127.0.0.1:9200/_search"},
+		{"http", "--post", `{"q":"` + strings.Repeat("x", NetPostBodyCap) + `"}`, "http://127.0.0.1:9200/_search"},
+	} {
+		if r, err := ParseNetArgs(bad); err == nil {
+			t.Errorf("%q passed as %+v", bad, r)
+		}
+	}
+	if _, err := ParseNetArgs([]string{"http", "--post", `{"q":"` + strings.Repeat("x", NetPostBodyCap-10) + `"}`, "http://127.0.0.1:9200/_search"}); err != nil {
+		t.Errorf("body under the cap refused: %v", err)
+	}
+}
+
+func TestHTTPPostSendsTheBodyOnlyToNodeLocalTargets(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		if r.URL.Path == "/hop/_search" {
+			http.Redirect(w, r, "/_search", http.StatusTemporaryRedirect)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "%s %s %s %s", r.Method, r.URL.Path, r.Header.Get("Content-Type"), b)
+	}))
+	t.Cleanup(srv.Close)
+	s := netServer(func(s *Server) {
+		s.LookupHost = func(_ context.Context, h string) ([]netip.Addr, error) {
+			if h == "peer" { // inside the management subnet, not a node address
+				return []netip.Addr{netip.MustParseAddr("10.32.9.9")}, nil
+			}
+			return nil, fmt.Errorf("no such host")
+		}
+	})
+	body := `{"index":"logs","shard":0,"primary":true}`
+	out, err := run(t, s, "http", "--post", body, srv.URL+"/_cluster/allocation/explain")
+	if err != nil || !strings.HasSuffix(out, "POST /_cluster/allocation/explain application/json "+body) {
+		t.Errorf("post: %q %v", out, err)
+	}
+	out, err = run(t, s, "http", "--post", "{}\n{}\n", srv.URL+"/logs/_msearch")
+	if err != nil || !strings.Contains(out, "POST /logs/_msearch application/x-ndjson") {
+		t.Errorf("msearch: %q %v", out, err)
+	}
+	before := posts.Load()
+	if out, err := run(t, s, "http", "--post", "{}", "http://peer:9200/_search"); err == nil {
+		t.Errorf("post to a non-node address: %q", out)
+	} else if _, ok := err.(*netRefusal); !ok {
+		t.Errorf("post to a non-node address: %v, want a refusal", err)
+	}
+	if out, err := run(t, s, "http", "--post", "{}", srv.URL+"/hop/_search"); err == nil {
+		t.Errorf("post followed a redirect: %q", out)
+	}
+	if got := posts.Load() - before; got != 1 { // the redirecting answer only
+		t.Errorf("%d POSTs reached the server, want 1", got)
+	}
+}
+
+// InfluxDB 1.x /query passes only SELECT or SHOW (the health events a
+// repair's dispatcher writes, cubecos#2429).
+func TestHTTPInfluxQueryOnlyReads(t *testing.T) {
+	const base = "http://127.0.0.1:8086/query?db=events&q="
+	for _, q := range []string{
+		"select+component,code,description,node,detail+from+health+where+time>now()-1d+and+description=~/fixing|checking/+order+by+time+desc+limit+50",
+		"SELECT+*+FROM+health+WHERE+component=%27zookeeper%27+LIMIT+5",
+		"show+measurements",
+		"show+databases%3Bselect+*+from+health+limit+1",
+	} {
+		if _, err := ParseNetArgs([]string{"http", base + q}); err != nil {
+			t.Errorf("%s refused: %v", q, err)
+		}
+	}
+	if _, err := ParseNetArgs([]string{"http", "http://127.0.0.1:9200/_search?q=drop"}); err != nil {
+		t.Errorf("a non-/query path was checked as InfluxQL: %v", err)
+	}
+	for _, q := range []string{
+		"drop+database+events",
+		"DROP+MEASUREMENT+health",
+		"delete+from+health",
+		"select+*+into+copy+from+health",
+		"select+*+from+health%3Bdrop+database+events",
+		"create+database+x",
+		"alter+retention+policy+autogen+on+events+duration+1h",
+		"grant+all+to+bob",
+		"kill+query+1",
+		"set+password+for+bob+%3D+%27x%27",
+		"",
+		"select+1&q=drop+database+events",
+	} {
+		if r, err := ParseNetArgs([]string{"http", base + q}); err == nil {
+			t.Errorf("%q passed as %+v", q, r)
+		}
+	}
+	if _, err := ParseNetArgs([]string{"http", "--post", `{}`, "http://127.0.0.1:8086/query?q=show+databases"}); err == nil {
+		t.Error("POST to /query passed")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hop" {
+			http.Redirect(w, r, "/query?q=drop+database+events", http.StatusFound)
+			return
+		}
+		fmt.Fprintf(w, "%s %s", r.Method, r.URL.RawQuery)
+	}))
+	t.Cleanup(srv.Close)
+	if out, err := run(t, netServer(), "http", srv.URL+"/hop"); err == nil || strings.Contains(out, "drop") {
+		t.Errorf("redirect to a write /query followed: %q %v", out, err)
 	}
 }

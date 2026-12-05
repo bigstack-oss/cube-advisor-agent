@@ -41,7 +41,7 @@ type Tool struct {
 var Tools = []Tool{
 	{
 		Name:           "shell_read",
-		Description:    "Run a command in the read-only sandbox; anything that changes the system fails.",
+		Description:    "Run a command in the read-only sandbox; anything that changes the system fails. /tmp, /var/tmp and /run are throwaway scratch.",
 		Sandbox:        true,
 		MaxOutputBytes: 64 << 10,
 		Timeout:        60 * time.Second,

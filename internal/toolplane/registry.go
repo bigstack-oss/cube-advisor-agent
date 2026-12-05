@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"sort"
 	"time"
 	"unicode/utf8"
@@ -34,6 +35,28 @@ var ErrOutputTruncated = errors.New("toolplane: output truncated")
 // instead of hallucinating the tail. Wording mirrors the SaaS-side budget
 // marker; there is no trajectory here, so it claims none.
 const truncationNotice = "\n[truncated after %d bytes by the executor's output cap]"
+
+// sandboxError matches a line a command printed about its own failure on the
+// sandbox's read-only filesystem or missing network, such as
+// "mktemp: failed to create file via template '/tmp/x': Read-only file system":
+// the line starts with the failing program's name. Log lines quoted by cat or
+// grep start with a timestamp or field instead, so they do not match.
+var sandboxError = regexp.MustCompile(`(?m)^[\w./+-]+: (?:.*: )?(?:Read-only file system|Network is unreachable)\r?$`)
+
+// sandboxNotice is appended when the output holds a sandboxError line, so
+// the model does not report a sandbox limit as the node's state.
+const sandboxNotice = "\n[sandbox note: shell_read runs in a read-only sandbox with no network. " +
+	"If a \"Read-only file system\" or \"Network is unreachable\" error above came from the command itself " +
+	"rather than from a log it printed, it is a sandbox limit, not the node's state: it says nothing about the node's disks or network. " +
+	"Only /tmp, /var/tmp and /run are writable scratch.]"
+
+// sandboxNote returns sandboxNotice when out shows a sandbox-caused error.
+func sandboxNote(out []byte) string {
+	if sandboxError.Match(out) {
+		return sandboxNotice
+	}
+	return ""
+}
 
 // Defaults bounding a single call. A tool call is a diagnostic read, not a job.
 //
@@ -168,6 +191,7 @@ func (r *Registry) Call(ctx context.Context, name string, args map[string]string
 	out, runErr := r.run(ctx, argv, max)
 	runErr = asTimeout(ctx, name, timeout, runErr)
 	truncated := errors.Is(runErr, ErrOutputTruncated)
+	note := sandboxNote(out)
 	if truncated {
 		out = trimPartialRune(truncateAtRune(out, max))
 		out = append(out, fmt.Sprintf(truncationNotice, len(out))...)
@@ -186,7 +210,7 @@ func (r *Registry) Call(ctx context.Context, name string, args map[string]string
 	if runErr != nil {
 		out = append(out, fmt.Sprintf("\n[%v]\n", runErr)...)
 	}
-	return out, nil
+	return append(out, note...), nil
 }
 
 // callLocal serves a tool the agent answers itself, audited the same way.

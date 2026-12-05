@@ -31,6 +31,7 @@ const (
 	NetMaxRepeat    = 1000
 	NetMaxPing      = 20
 	NetMaxRedirects = 3
+	NetPostBodyCap  = 16 << 10
 	netGuardTTL     = time.Minute
 )
 
@@ -319,8 +320,9 @@ type NetRequest struct {
 	Newline bool   // zk
 	Repeat  int    // zk, tcp
 	URL     *url.URL
-	Head    bool // http
-	Count   int  // ping
+	Head    bool   // http
+	Body    string // http --post: a JSON query body
+	Count   int    // ping
 }
 
 // ParseNetArgs validates a net-ro call; only typed values pass.
@@ -356,6 +358,15 @@ func ParseNetArgs(args []string) (NetRequest, error) {
 			req.Count, err = intFlag(rest, &i, "-c", 1, NetMaxPing)
 		case a == "--head" && req.Kind == "http":
 			req.Head = true
+		case a == "--post" && req.Kind == "http":
+			if i+1 >= len(rest) {
+				return NetRequest{}, errors.New("--post needs a JSON body")
+			}
+			i++
+			req.Body = rest[i]
+			if req.Body == "" {
+				return NetRequest{}, errors.New("--post needs a JSON body")
+			}
 		case strings.HasPrefix(a, "-"):
 			return NetRequest{}, fmt.Errorf("unknown option %q for net-ro %s", a, req.Kind)
 		default:
@@ -379,6 +390,17 @@ func ParseNetArgs(args []string) (NetRequest, error) {
 			return NetRequest{}, err
 		}
 		req.URL, req.Host = u, u.Hostname()
+		if err := checkInfluxQuery(u); err != nil {
+			return NetRequest{}, err
+		}
+		if req.Body != "" {
+			if req.Head {
+				return NetRequest{}, errors.New("--head and --post do not go together")
+			}
+			if err := checkPost(u, req.Body); err != nil {
+				return NetRequest{}, err
+			}
+		}
 		return req, nil
 	}
 	if !validHost(pos[0]) {
@@ -433,6 +455,117 @@ func checkProbeURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%q is not a host name or address", u.Hostname())
 	}
 	return u, nil
+}
+
+// influxWrite are InfluxQL keywords that change data or access; a /query
+// carrying one is refused.
+var influxWrite = []string{"into", "drop", "delete", "create", "alter", "grant", "revoke", "kill", "set"}
+
+// checkInfluxQuery lets an InfluxDB 1.x /query through only with SELECT or
+// SHOW statements (e.g. the health events in db=events).
+func checkInfluxQuery(u *url.URL) error {
+	if strings.TrimSuffix(u.Path, "/") != "/query" {
+		return nil
+	}
+	v, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return fmt.Errorf("/query: bad query string: %v", err)
+	}
+	if len(v["q"]) != 1 {
+		return errors.New("/query takes exactly one q= with SELECT or SHOW statements")
+	}
+	q := strings.ToLower(v["q"][0])
+	n := 0
+	for _, st := range strings.Split(q, ";") {
+		f := strings.Fields(st)
+		if len(f) == 0 {
+			continue
+		}
+		if f[0] != "select" && f[0] != "show" {
+			return fmt.Errorf("/query reads only: %q is not a SELECT or SHOW statement", f[0])
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New("/query takes exactly one q= with SELECT or SHOW statements")
+	}
+	words := strings.FieldsFunc(q, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_')
+	})
+	for _, w := range words {
+		if slices.Contains(influxWrite, w) {
+			return fmt.Errorf("/query reads only: %q is refused", strings.ToUpper(w))
+		}
+	}
+	return nil
+}
+
+// readPostSuffixes are the OpenSearch/Elasticsearch query endpoints net-ro
+// may POST to; each only reads. indexed says an index expression may lead.
+var readPostSuffixes = []struct {
+	path    string
+	indexed bool
+}{
+	{"_cluster/allocation/explain", false},
+	{"_search", true},
+	{"_count", true},
+	{"_msearch", true},
+	{"_validate/query", true},
+	{"_analyze", true},
+}
+
+// ReadPostPaths lists the paths net-ro http --post accepts, for messages.
+const ReadPostPaths = "[/INDEX]/_search, _count, _msearch, _validate/query, _analyze and /_cluster/allocation/explain"
+
+// readPostPath reports whether path is an allowlisted query endpoint: the
+// suffix alone, or one index expression (not starting with "_" except
+// _all) and the suffix.
+func readPostPath(path string) bool {
+	p := strings.TrimSuffix(path, "/")
+	for _, e := range readPostSuffixes {
+		if p == "/"+e.path {
+			return true
+		}
+		head, ok := strings.CutSuffix(p, "/"+e.path)
+		if !ok || !e.indexed || strings.Count(head, "/") != 1 {
+			continue
+		}
+		idx := head[1:]
+		if idx == "_all" || idx != "" && idx[0] != '_' && idx[0] != '.' && !strings.Contains(idx, "..") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPost allows a JSON body (NDJSON for _msearch) to an allowlisted path.
+func checkPost(u *url.URL, body string) error {
+	if len(body) > NetPostBodyCap {
+		return fmt.Errorf("--post body is %d bytes, over the %d-byte cap", len(body), NetPostBodyCap)
+	}
+	if strings.Contains(u.EscapedPath(), "%") || strings.Contains(u.Path, "//") || !readPostPath(u.Path) {
+		return fmt.Errorf("--post goes only to OpenSearch read queries: %s; %s is not one", ReadPostPaths, u.Path)
+	}
+	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/_msearch") {
+		n := 0
+		for _, line := range strings.Split(body, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if !json.Valid([]byte(line)) {
+				return errors.New("--post body for _msearch must be JSON lines")
+			}
+			n++
+		}
+		if n == 0 {
+			return errors.New("--post body for _msearch is empty")
+		}
+		return nil
+	}
+	if !json.Valid([]byte(body)) {
+		return errors.New("--post body must be one JSON value")
+	}
+	return nil
 }
 
 // net serves net-ro: POST {"args":[...]} to /run.
@@ -614,6 +747,9 @@ func (s *Server) netHTTP(ctx context.Context, g NetGuard, req NetRequest) ([]byt
 		if err != nil {
 			return nil, err
 		}
+		if req.Body != "" && !ip.IsLoopback() && !slices.Contains(g.Addrs, ip) {
+			return nil, &netRefusal{fmt.Sprintf("refused: --post goes only to loopback or the cluster's node and VIP addresses, not %s", ip)}
+		}
 		var d net.Dialer
 		return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 	}
@@ -627,6 +763,12 @@ func (s *Server) netHTTP(ctx context.Context, g NetGuard, req NetRequest) ([]byt
 			ResponseHeaderTimeout: NetHTTPTimeout,
 		},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if req.Body != "" {
+				return &netRefusal{"refused: --post does not follow redirects"}
+			}
+			if err := checkInfluxQuery(r.URL); err != nil {
+				return &netRefusal{"refused: redirect: " + err.Error()}
+			}
 			if r.URL.Scheme == "https" {
 				usedTLS = true
 			}
@@ -639,12 +781,22 @@ func (s *Server) netHTTP(ctx context.Context, g NetGuard, req NetRequest) ([]byt
 			return nil
 		},
 	}
-	method := http.MethodGet
+	method, reqBody := http.MethodGet, io.Reader(nil)
 	if req.Head {
 		method = http.MethodHead
 	}
-	hr, _ := http.NewRequestWithContext(ctx, method, req.URL.String(), nil)
+	if req.Body != "" {
+		method, reqBody = http.MethodPost, strings.NewReader(req.Body)
+	}
+	hr, _ := http.NewRequestWithContext(ctx, method, req.URL.String(), reqBody)
 	hr.Header.Set("User-Agent", "net-ro")
+	if req.Body != "" {
+		ct := "application/json"
+		if strings.HasSuffix(strings.TrimSuffix(req.URL.Path, "/"), "/_msearch") {
+			ct = "application/x-ndjson"
+		}
+		hr.Header.Set("Content-Type", ct)
+	}
 	resp, err := c.Do(hr)
 	if err != nil {
 		var nr *netRefusal
