@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,17 +228,48 @@ func TestUnenrollCarriesTheReasonItIsGiven(t *testing.T) {
 	}
 }
 
-// notTold asserts the distinct exit code and the one clear stderr line.
+// notTold asserts the distinct exit code, the cause and the CONTROL-R6 line.
 func notTold(t *testing.T, code int, errOut string) {
 	t.Helper()
 	if code != exitNotTold {
 		t.Fatalf("unenroll exit = %d, want %d: %s", code, exitNotTold, errOut)
 	}
-	if n := strings.Count(errOut, "\n"); n != 1 {
-		t.Errorf("stderr has %d lines, want one: %q", n, errOut)
+	lines := strings.Split(strings.TrimSuffix(errOut, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "unenroll: ") {
+		t.Fatalf("stderr = %q, want the cause then the kill switch line", errOut)
 	}
-	if !strings.Contains(errOut, "the Advisor could not be told") {
-		t.Errorf("stderr = %q, want it to say the Advisor could not be told", errOut)
+	const want = "The Advisor could not be told. An admin can press the kill switch on Cluster settings to revoke the cluster there too."
+	if lines[1] != want {
+		t.Errorf("stderr last line = %q, want %q", lines[1], want)
+	}
+}
+
+// One attempt: nothing tries again (CONTROL-R6).
+func TestUnenrollTriesOnceWhenTheAdvisorIsUnreachable(t *testing.T) {
+	f := newFakeAdvisor(t)
+	dir := f.enrolledDir(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var dials atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			c.Close() // hung up before TLS, as a dead Advisor front would
+		}
+	}()
+
+	code, _, errOut := dispatchCaptured(t, "unenroll", "-dir", dir, "-server", ln.Addr().String(), "-timeout", "3s")
+	notTold(t, code, errOut)
+	time.Sleep(500 * time.Millisecond)
+	if n := dials.Load(); n != 1 {
+		t.Errorf("unenroll connected %d times, want exactly one attempt", n)
 	}
 }
 

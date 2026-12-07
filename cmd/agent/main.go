@@ -89,7 +89,7 @@ func usage() {
   run     [-server <host:port>] [-dir <path>] [-audit <path>]
   unenroll [-timeout 10s] [-reason <text>] [-server <host:port>] [-dir <path>]
           tell the Advisor the customer cut this cluster off; deletes nothing.
-          exit 0 told, %d the Advisor could not be told (carry on regardless)
+          exit 0 told, %d the Advisor could not be told (carry on; nothing retries)
   config  check [-dir <path>]
   status
   job     start|status|stop|list

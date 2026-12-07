@@ -19,10 +19,14 @@ import (
 // nothing else.
 const defaultUnenrollReason = "the customer cut this cluster off"
 
+// notToldMessage is what the operator reads when the Advisor could not be
+// told (CONTROL-R6). Nothing tries again later.
+const notToldMessage = "The Advisor could not be told. An admin can press the kill switch on Cluster settings to revoke the cluster there too."
+
 // unenrollCmd tells the Advisor the customer cut this cluster off, then exits.
 //
-// Best effort: it deletes nothing and stops nothing — CubeCOS does both, and
-// carries on whatever this returns.
+// Best effort, one attempt: it deletes nothing, stops nothing and leaves
+// nothing to retry — CubeCOS does the rest whatever this returns.
 func unenrollCmd(args []string) int {
 	fs := flag.NewFlagSet("unenroll", flag.ContinueOnError)
 	addr := fs.String("server", "",
@@ -41,7 +45,7 @@ func unenrollCmd(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	if err := tellAdvisorCutOff(ctx, *addr, *dir, *reason); err != nil {
-		fmt.Fprintf(os.Stderr, "unenroll: the Advisor could not be told this cluster was cut off: %v\n", err)
+		fmt.Fprintf(os.Stderr, "unenroll: %v\n%s\n", err, notToldMessage)
 		return exitNotTold
 	}
 	fmt.Println("unenroll: told the Advisor this cluster was cut off")
