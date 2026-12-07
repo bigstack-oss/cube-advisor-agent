@@ -15,14 +15,14 @@ func readOrigins(t *testing.T, dir string) string {
 	return string(b)
 }
 
-func TestConsoleOriginsAreWrittenSortedSoAWatcherSeesOnlyRealChanges(t *testing.T) {
+func TestConsoleOriginsAreWrittenSorted(t *testing.T) {
 	dir := t.TempDir()
 	in := map[string]string{
 		"cube-cos-skyline": "https://10.32.1.61:9999",
 		"cube-cos":         "https://10.32.1.61",
 		"cube-cmp":         "https://10.32.1.60",
 	}
-	if err := RecordConsoleOrigins(dir, in); err != nil {
+	if _, err := RecordConsoleOrigins(dir, in); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	want := "cube-cmp https://10.32.1.60\n" +
@@ -33,13 +33,12 @@ func TestConsoleOriginsAreWrittenSortedSoAWatcherSeesOnlyRealChanges(t *testing.
 	}
 }
 
-// This runs on every reconnect and the node watches the file. Rewriting
-// identical content would wake the watcher — and restart keystone — every time
-// a network flap reconnected the tunnel.
+// This runs on every reconnect. Rewriting identical content would re-apply it
+// — and restart keystone — every time a network flap reconnected the tunnel.
 func TestRewritingTheSameOriginsDoesNotTouchTheFile(t *testing.T) {
 	dir := t.TempDir()
 	in := map[string]string{"cube-cos-skyline": "https://10.32.1.61:9999"}
-	if err := RecordConsoleOrigins(dir, in); err != nil {
+	if _, err := RecordConsoleOrigins(dir, in); err != nil {
 		t.Fatalf("first: %v", err)
 	}
 	path := filepath.Join(dir, ConsoleOriginsFileName)
@@ -48,7 +47,7 @@ func TestRewritingTheSameOriginsDoesNotTouchTheFile(t *testing.T) {
 		t.Fatalf("stat: %v", err)
 	}
 	// A different map iteration order must still compare equal.
-	if err := RecordConsoleOrigins(dir, map[string]string{"cube-cos-skyline": "https://10.32.1.61:9999"}); err != nil {
+	if _, err := RecordConsoleOrigins(dir, map[string]string{"cube-cos-skyline": "https://10.32.1.61:9999"}); err != nil {
 		t.Fatalf("second: %v", err)
 	}
 	after, err := os.Stat(path)
@@ -65,10 +64,10 @@ func TestRewritingTheSameOriginsDoesNotTouchTheFile(t *testing.T) {
 // last set behind would keep the node trusting a withdrawn origin.
 func TestNoOriginsWithdrawsTheRecord(t *testing.T) {
 	dir := t.TempDir()
-	if err := RecordConsoleOrigins(dir, map[string]string{"cube-cos": "https://10.32.1.61"}); err != nil {
+	if _, err := RecordConsoleOrigins(dir, map[string]string{"cube-cos": "https://10.32.1.61"}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if err := RecordConsoleOrigins(dir, nil); err != nil {
+	if _, err := RecordConsoleOrigins(dir, nil); err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ConsoleOriginsFileName)); !os.IsNotExist(err) {
@@ -77,7 +76,7 @@ func TestNoOriginsWithdrawsTheRecord(t *testing.T) {
 }
 
 func TestWithdrawingWhenThereWasNoRecordIsNotAnError(t *testing.T) {
-	if err := RecordConsoleOrigins(t.TempDir(), nil); err != nil {
+	if _, err := RecordConsoleOrigins(t.TempDir(), nil); err != nil {
 		t.Errorf("withdraw on empty dir: %v", err)
 	}
 }
@@ -93,7 +92,7 @@ func TestWhitespaceInARecordIsRefusedOutright(t *testing.T) {
 		"tab in origin":     {"cube-cos": "https://10.32.1.61\tx"},
 	} {
 		dir := t.TempDir()
-		if err := RecordConsoleOrigins(dir, in); err == nil {
+		if _, err := RecordConsoleOrigins(dir, in); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 		if _, err := os.Stat(filepath.Join(dir, ConsoleOriginsFileName)); !os.IsNotExist(err) {
@@ -104,7 +103,7 @@ func TestWhitespaceInARecordIsRefusedOutright(t *testing.T) {
 
 func TestTheRecordIsReadableByTheNodesConfigTooling(t *testing.T) {
 	dir := t.TempDir()
-	if err := RecordConsoleOrigins(dir, map[string]string{"cube-cos": "https://10.32.1.61"}); err != nil {
+	if _, err := RecordConsoleOrigins(dir, map[string]string{"cube-cos": "https://10.32.1.61"}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(dir, ConsoleOriginsFileName))
@@ -119,7 +118,7 @@ func TestTheRecordIsReadableByTheNodesConfigTooling(t *testing.T) {
 // A failed write must leave nothing behind for the node to read.
 func TestAFailedWriteLeavesNoTempFile(t *testing.T) {
 	dir := t.TempDir()
-	if err := RecordConsoleOrigins(dir, map[string]string{"a b": "https://x"}); err == nil {
+	if _, err := RecordConsoleOrigins(dir, map[string]string{"a b": "https://x"}); err == nil {
 		t.Fatal("accepted a target with a space")
 	}
 	ents, err := os.ReadDir(dir)
@@ -128,5 +127,35 @@ func TestAFailedWriteLeavesNoTempFile(t *testing.T) {
 	}
 	if len(ents) != 0 {
 		t.Errorf("left %d file(s) behind", len(ents))
+	}
+}
+
+func record(t *testing.T, dir string, in map[string]string) bool {
+	t.Helper()
+	changed, err := RecordConsoleOrigins(dir, in)
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	return changed
+}
+
+// Changed drives the apply, so it must be true only when the file moved.
+func TestRecordReportsWhetherTheFileChanged(t *testing.T) {
+	dir := t.TempDir()
+	a := map[string]string{"cube-cos": "https://10.32.1.61"}
+	if !record(t, dir, a) {
+		t.Error("first write: changed = false")
+	}
+	if record(t, dir, map[string]string{"cube-cos": "https://10.32.1.61"}) {
+		t.Error("same set: changed = true")
+	}
+	if !record(t, dir, map[string]string{"cube-cos": "https://10.32.1.62"}) {
+		t.Error("new origin: changed = false")
+	}
+	if !record(t, dir, nil) {
+		t.Error("removal: changed = false")
+	}
+	if record(t, dir, nil) {
+		t.Error("removal when absent: changed = true")
 	}
 }
