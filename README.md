@@ -89,9 +89,15 @@ service and deletes the node's identity. It connects as `run` does (same
 identity, same egress proxy), tells the Advisor the customer cut this cluster
 off, and exits. It deletes no file and stops nothing.
 
-It is best effort: exit `0` when the Advisor was told, exit `7` with one line
-on stderr when it could not be (unreachable, no identity, identity revoked,
-timeout). The caller carries on either way.
+It is best effort and makes one attempt: exit `0` when the Advisor was told,
+exit `7` when it could not be (unreachable, no identity, identity revoked,
+timeout). On `7` stderr has two lines, the cause and:
+
+```text
+The Advisor could not be told. An admin can press the kill switch on Cluster settings to revoke the cluster there too.
+```
+
+Nothing tries again later. The caller carries on either way.
 
 ### Upgrading from a per-cluster identity
 
