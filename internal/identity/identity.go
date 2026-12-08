@@ -46,9 +46,12 @@ type Identity struct {
 	// ConsoleCA as the Advisor reported it; written beside the identity as
 	// console-ca.pub for the OS to install.
 	ConsoleCA string
-	key       *ecdsa.PrivateKey
-	certPEM   []byte
-	caPEM     []byte
+	// ConsoleAccess is the Advisor's word on console access after enrolment;
+	// nil from Advisors that predate it.
+	ConsoleAccess *bool
+	key           *ecdsa.PrivateKey
+	certPEM       []byte
+	caPEM         []byte
 }
 
 // NewKey generates a fresh keypair on this machine.

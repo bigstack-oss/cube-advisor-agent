@@ -59,4 +59,27 @@ type Response struct {
 	// log in. Public material; the node installs it only when its token
 	// granted console access. Empty when the Advisor has no console.
 	ConsoleCA string `json:"consoleCa,omitempty"`
+
+	// ConsoleAccess is whether the cluster holds console access after this
+	// enrolment. False tells the node to drop console trust left from before
+	// (ENROL-R7b). Absent from Advisors that predate it.
+	ConsoleAccess *bool `json:"consoleAccess,omitempty"`
 }
+
+// Refusal is the body of a refused token (401), so the node can say why
+// (ENROL-R2c).
+type Refusal struct {
+	Error  string `json:"error"` // RefusedToken
+	Reason string `json:"reason"`
+}
+
+// RefusedToken is Refusal.Error for a token that cannot be used.
+const RefusedToken = "token_refused"
+
+// Why a token was refused.
+const (
+	ReasonExpired   = "expired"
+	ReasonUsed      = "used"
+	ReasonWithdrawn = "withdrawn"
+	ReasonUnknown   = "unknown"
+)

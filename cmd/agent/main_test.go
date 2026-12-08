@@ -172,6 +172,11 @@ func fakeEnrollServerWithDials(t *testing.T, level, consent string) *httptest.Se
 // fakeEnrollServerFull also names the console CA, as an Advisor with a
 // console does.
 func fakeEnrollServerFull(t *testing.T, level, consent, consoleCA string) *httptest.Server {
+	return fakeEnrollServerConsole(t, level, consent, consoleCA, nil)
+}
+
+// fakeEnrollServerConsole also states the cluster's console access.
+func fakeEnrollServerConsole(t *testing.T, level, consent, consoleCA string, access *bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -214,7 +219,8 @@ func fakeEnrollServerFull(t *testing.T, level, consent, consoleCA string) *httpt
 			t.Fatalf("sign: %v", err)
 		}
 		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-		_ = json.NewEncoder(w).Encode(enrollproto.Response{Certificate: string(certPEM), ActionLevel: level, Consent: consent, ConsoleCA: consoleCA})
+		_ = json.NewEncoder(w).Encode(enrollproto.Response{Certificate: string(certPEM), ActionLevel: level, Consent: consent,
+			ConsoleCA: consoleCA, ConsoleAccess: access})
 	}))
 }
 
@@ -389,5 +395,48 @@ func TestEnrollRecordsTheConsoleCA(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(none, identity.ConsoleCAFileName)); !os.IsNotExist(err) {
 		t.Errorf("an Advisor with no console left a console-ca.pub behind (%v)", err)
+	}
+}
+
+// behaviour: ENROL-R7b
+// A cluster that comes back without console access leaves no console trust
+// on the node from before.
+func TestEnrollWithoutConsoleAccessDropsTrustFromBefore(t *testing.T) {
+	dir := t.TempDir()
+	trusted := filepath.Join(t.TempDir(), "cube-advisor.pub")
+	for _, f := range []string{trusted, filepath.Join(dir, identity.ConsoleCAFileName)} {
+		if err := os.WriteFile(f, []byte("ssh-ed25519 AAAA old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	no := false
+	srv := fakeEnrollServerConsole(t, "", "", "", &no)
+	defer srv.Close()
+	if code := enrollCmd([]string{"-server", srv.URL, "-cluster", "c", "-dir", dir, "-token", "t",
+		"-console-ca", trusted}); code != exitOK {
+		t.Fatalf("enrollCmd exit = %d", code)
+	}
+	for _, f := range []string{trusted, filepath.Join(dir, identity.ConsoleCAFileName)} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("%s still there (stat err %v)", f, err)
+		}
+	}
+}
+
+// An Advisor that does not state console access changes no console trust.
+func TestEnrollFromAnOlderAdvisorKeepsConsoleTrust(t *testing.T) {
+	dir := t.TempDir()
+	trusted := filepath.Join(t.TempDir(), "cube-advisor.pub")
+	if err := os.WriteFile(trusted, []byte("ssh-ed25519 AAAA old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := fakeEnrollServer(t)
+	defer srv.Close()
+	if code := enrollCmd([]string{"-server", srv.URL, "-cluster", "c", "-dir", dir, "-token", "t",
+		"-console-ca", trusted}); code != exitOK {
+		t.Fatalf("enrollCmd exit = %d", code)
+	}
+	if _, err := os.Stat(trusted); err != nil {
+		t.Errorf("console trust removed by an Advisor that said nothing: %v", err)
 	}
 }
