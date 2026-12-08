@@ -101,7 +101,7 @@ func enrollPeersPass(ctx context.Context) (int, error) {
 			log.Printf("agent: peers: %s", line)
 			if m := enrollingRE.FindStringSubmatch(line); m != nil {
 				pending, _ = strconv.Atoi(m[1])
-			} else if strings.HasPrefix(line, allEnrolled) {
+			} else if strings.HasPrefix(line, allEnrolled) || strings.HasPrefix(line, allControlEnrolled) {
 				pending = 0
 			}
 		}
@@ -117,6 +117,10 @@ func enrollPeersPass(ctx context.Context) (int, error) {
 var enrollingRE = regexp.MustCompile(`^Enrolling (\d+) node\(s\):`)
 
 const allEnrolled = "Every node of this cluster is already enrolled."
+
+// allControlEnrolled is the line once compute and storage nodes are skipped:
+// they are never enrolled, so they are no failure (ENROL-R3).
+const allControlEnrolled = "Every control node of this cluster is already enrolled."
 
 // cosVersion returns the trimmed /etc/version, or "" when unreadable.
 func cosVersion() string {

@@ -305,3 +305,31 @@ func noCOSVersion(t *testing.T) {
 	cosVersionFile = filepath.Join(t.TempDir(), "missing")
 	t.Cleanup(func() { cosVersionFile = old })
 }
+
+// Compute and storage nodes are skipped by the fan-out and are no failure:
+// once every control node is enrolled the run is done.
+func TestPeersSkippingComputeNodesIsNoFailure(t *testing.T) {
+	d := t.TempDir()
+	sdk := filepath.Join(d, "hex_sdk")
+	script := `#!/bin/bash
+echo "Not enrolled (not control nodes): compute1 compute2"
+echo "` + allControlEnrolled + `"
+`
+	if err := os.WriteFile(sdk, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSDK := hexSDK
+	hexSDK = sdk
+	noCOSVersion(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { hexSDK = oldSDK; log.SetOutput(os.Stderr) })
+
+	pending, err := enrollPeersPass(context.Background())
+	if pending != 0 || err != nil {
+		t.Errorf("pending = %d, err = %v; want 0 and none\n%s", pending, err, buf.String())
+	}
+	if strings.Contains(buf.String(), "still not enrolled") || strings.Contains(buf.String(), "did not complete") {
+		t.Errorf("compute nodes reported as a failure:\n%s", buf.String())
+	}
+}

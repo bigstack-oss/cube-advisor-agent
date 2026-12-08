@@ -101,3 +101,20 @@ func replaceFile(path, content string, create bool) (bool, error) {
 	}
 	return true, nil
 }
+
+// DropConsoleTrust removes the console CA kept beside the identity and the
+// one sshd trusts: the cluster no longer holds console access (ENROL-R7b).
+// It reports whether sshd trusted one.
+func DropConsoleTrust(dir, trusted string) (bool, error) {
+	if err := os.Remove(filepath.Join(dir, ConsoleCAFileName)); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("identity: remove %s: %w", ConsoleCAFileName, err)
+	}
+	err := os.Remove(trusted)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("identity: remove %s: %w", trusted, err)
+	}
+	return true, nil
+}

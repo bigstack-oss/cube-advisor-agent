@@ -22,6 +22,47 @@ var (
 	ErrAlreadyEnrolled = errors.New("identity: this node already has an identity")
 )
 
+// TokenRefusedError is a token the Advisor refused, and why (ENROL-R2c).
+type TokenRefusedError struct {
+	// Reason is an enrollproto.Reason*; "" when the Advisor gave none.
+	Reason string
+	// Detail is the Advisor's own text for a refusal that is not about the
+	// token itself (a suspended organisation, say).
+	Detail string
+}
+
+func (e *TokenRefusedError) Unwrap() error { return ErrTokenRejected }
+
+func (e *TokenRefusedError) Error() string {
+	why := map[string]string{
+		enrollproto.ReasonExpired:   "it has expired",
+		enrollproto.ReasonUsed:      "it was already used",
+		enrollproto.ReasonWithdrawn: "it was withdrawn",
+		enrollproto.ReasonUnknown:   "the Advisor does not know it",
+	}[e.Reason]
+	switch {
+	case why != "":
+		return "The Advisor refused the enrolment token: " + why + ". Ask for a fresh one on the Advisor's Fleet -> Enrol cluster."
+	case e.Detail != "":
+		return "The Advisor refused the enrolment: " + e.Detail
+	}
+	return "The Advisor refused the enrolment token. Ask for a fresh one on the Advisor's Fleet -> Enrol cluster."
+}
+
+// refusal reads a 401/403 body into a TokenRefusedError.
+func refusal(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
+	var r enrollproto.Refusal
+	if json.Unmarshal(body, &r) == nil && r.Error == enrollproto.RefusedToken {
+		return &TokenRefusedError{Reason: r.Reason}
+	}
+	detail := string(bytes.TrimSpace(body))
+	if detail == http.StatusText(resp.StatusCode) {
+		detail = ""
+	}
+	return &TokenRefusedError{Detail: detail}
+}
+
 // The wire shapes live in pkg/enrollproto, which the SaaS imports too — one
 // definition rather than two that must be kept in step.
 type (
@@ -101,7 +142,7 @@ func (e *Enroller) Enroll(ctx context.Context, clusterID, nodeID, token string) 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("%w: ask for a fresh pairing token", ErrTokenRejected)
+		return nil, refusal(resp)
 	default:
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
 		return nil, fmt.Errorf("identity: enrollment failed (%s): %s",
@@ -117,12 +158,13 @@ func (e *Enroller) Enroll(ctx context.Context, clusterID, nodeID, token string) 
 	}
 
 	id := &Identity{
-		ClusterID: clusterID,
-		NodeID:    nodeID,
-		ConsoleCA: out.ConsoleCA,
-		key:       key,
-		certPEM:   []byte(out.Certificate),
-		caPEM:     []byte(out.CA),
+		ClusterID:     clusterID,
+		NodeID:        nodeID,
+		ConsoleCA:     out.ConsoleCA,
+		ConsoleAccess: out.ConsoleAccess,
+		key:           key,
+		certPEM:       []byte(out.Certificate),
+		caPEM:         []byte(out.CA),
 	}
 	// A certificate that does not match the key we just made means something is
 	// badly wrong upstream; better to fail here than at the first tunnel dial.

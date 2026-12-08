@@ -126,6 +126,8 @@ func enrollCmd(args []string) int {
 	force := fs.Bool("force", false, "replace an existing identity")
 	tunnel := fs.String("tunnel", "",
 		"SaaS tunnel address to persist for `run`, host:port (default: -server's host on port "+defaultTunnelPort+")")
+	consoleCA := fs.String("console-ca", identity.TrustedConsoleCAPath,
+		"the console CA sshd trusts; removed when the Advisor grants no console access")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -190,7 +192,13 @@ func enrollCmd(args []string) int {
 		id, err = e.EnrollAndSave(ctx, *dir, *cluster, resolvedNode, tok)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "enroll: %v\n", err)
+		var refused *identity.TokenRefusedError
+		if errors.As(err, &refused) {
+			// Said plainly: the engineer acts on it (ENROL-R2c).
+			fmt.Fprintln(os.Stderr, refused.Error())
+		} else {
+			fmt.Fprintf(os.Stderr, "enroll: %v\n", err)
+		}
 		switch {
 		case errors.Is(err, identity.ErrTokenRejected):
 			return exitTokenRefused
@@ -224,7 +232,16 @@ func enrollCmd(args []string) int {
 	// The fingerprint is printed because an operator compares it against the one
 	// the SaaS shows. Enrollment is not finished until a human has done that.
 	fmt.Printf("Enrolled %s as node %s\n", *cluster, resolvedNode)
-	if id.ConsoleCA != "" {
+	if id.ConsoleAccess != nil && !*id.ConsoleAccess {
+		// Console trust left from before goes when the cluster holds none.
+		dropped, err := identity.DropConsoleTrust(*dir, *consoleCA)
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "enroll: enrolled, but could not remove the console trust left from before: %v\n", err)
+		case dropped:
+			fmt.Println("Console access: not granted; removed the console trust left from before")
+		}
+	} else if id.ConsoleCA != "" {
 		if err := identity.RecordConsoleCA(*dir, id.ConsoleCA); err != nil {
 			fmt.Fprintf(os.Stderr, "enroll: enrolled, but could not record the console CA: %v\n", err)
 		}

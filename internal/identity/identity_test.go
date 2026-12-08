@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"github.com/bigstack-oss/cube-advisor-agent/pkg/enrollproto"
 	"github.com/bigstack-oss/cube-advisor-agent/pkg/tunnelproto"
 	"math/big"
 	"net/http"
@@ -300,7 +301,7 @@ func TestEnrollmentFailuresAreDistinguishable(t *testing.T) {
 	if !errors.Is(err, ErrTokenRejected) {
 		t.Errorf("a rejected token gave %v, want ErrTokenRejected", err)
 	}
-	if !strings.Contains(err.Error(), "fresh pairing token") {
+	if !strings.Contains(err.Error(), "fresh one") {
 		t.Errorf("the error should say what to do next: %v", err)
 	}
 
@@ -312,6 +313,43 @@ func TestEnrollmentFailuresAreDistinguishable(t *testing.T) {
 
 	if _, err := (&Enroller{BaseURL: "http://x"}).Enroll(context.Background(), "c", "n", ""); err == nil {
 		t.Error("enrollment without a token was accepted")
+	}
+}
+
+// behaviour: ENROL-R2c
+// A token that cannot be used says why on the node, and to ask for a fresh one.
+func TestARefusedTokenSaysWhy(t *testing.T) {
+	for reason, want := range map[string]string{
+		enrollproto.ReasonExpired:   "it has expired",
+		enrollproto.ReasonUsed:      "it was already used",
+		enrollproto.ReasonWithdrawn: "it was withdrawn",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(enrollproto.Refusal{Error: enrollproto.RefusedToken, Reason: reason})
+		}))
+		_, err := (&Enroller{BaseURL: srv.URL, HTTPClient: srv.Client()}).Enroll(context.Background(), "prod-01", "n1", "tok")
+		srv.Close()
+		if !errors.Is(err, ErrTokenRejected) {
+			t.Fatalf("%s: err = %v, want ErrTokenRejected", reason, err)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "refused") || !strings.Contains(msg, want) ||
+			!strings.Contains(msg, "Ask for a fresh one") {
+			t.Errorf("%s: %q does not say it was refused, why, and to ask for a fresh one", reason, msg)
+		}
+	}
+}
+
+// A refusal that is not about the token passes the Advisor's own words on.
+func TestARefusalNotAboutTheTokenKeepsTheAdvisorsWords(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "this tenant is suspended", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, err := (&Enroller{BaseURL: srv.URL, HTTPClient: srv.Client()}).Enroll(context.Background(), "prod-01", "n1", "tok")
+	if !errors.Is(err, ErrTokenRejected) || !strings.Contains(err.Error(), "this tenant is suspended") {
+		t.Errorf("err = %v", err)
 	}
 }
 
