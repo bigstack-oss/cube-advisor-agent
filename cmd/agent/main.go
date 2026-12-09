@@ -126,6 +126,8 @@ func enrollCmd(args []string) int {
 	force := fs.Bool("force", false, "replace an existing identity")
 	tunnel := fs.String("tunnel", "",
 		"SaaS tunnel address to persist for `run`, host:port (default: -server's host on port "+defaultTunnelPort+")")
+	clusterName := fs.String("cluster-name", "",
+		"the cluster's readable name sent to the Advisor (default: cubesys.controller from "+settingsFile+")")
 	consoleCA := fs.String("console-ca", identity.TrustedConsoleCAPath,
 		"the console CA sshd trusts; removed when the Advisor grants no console access")
 	if err := fs.Parse(args); err != nil {
@@ -176,7 +178,10 @@ func enrollCmd(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	e := &identity.Enroller{BaseURL: strings.TrimRight(*server, "/"), AgentVersion: version}
+	if *clusterName == "" {
+		*clusterName = clusterNameFromSettings()
+	}
+	e := &identity.Enroller{BaseURL: strings.TrimRight(*server, "/"), AgentVersion: version, ClusterName: *clusterName}
 	var id *identity.Identity
 	if *force {
 		// The server answers first; the old identity is removed only once a

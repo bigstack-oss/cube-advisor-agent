@@ -36,6 +36,11 @@ type Request struct {
 	// Advisor can refuse an incompatible agent by name (#216). Zero from
 	// agents that predate it.
 	ProtocolVersion int `json:"protocolVersion,omitempty"`
+
+	// ClusterName is the cluster's readable name (CubeCOS cubesys.controller),
+	// the Advisor's default display name for a new cluster. ClusterID stays
+	// the key. Empty from agents that predate it.
+	ClusterName string `json:"clusterName,omitempty"`
 }
 
 // Response is what the service returns on success.

@@ -78,6 +78,9 @@ type Enroller struct {
 	HTTPClient *http.Client
 	// AgentVersion is reported so an operator can see what enrolled.
 	AgentVersion string
+	// ClusterName is the cluster's readable name, sent as the default display
+	// name; empty sends none.
+	ClusterName string
 }
 
 const enrollTimeout = 30 * time.Second
@@ -111,6 +114,7 @@ func (e *Enroller) Enroll(ctx context.Context, clusterID, nodeID, token string) 
 		Fingerprint:     fp,
 		AgentVersion:    e.AgentVersion,
 		ProtocolVersion: tunnelproto.Version,
+		ClusterName:     e.ClusterName,
 	})
 	if err != nil {
 		return nil, err

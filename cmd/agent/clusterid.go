@@ -48,3 +48,25 @@ func clusterIDFromDriver() string {
 	}
 	return ""
 }
+
+// settingsFile holds the CubeCOS settings; overridable for tests.
+var settingsFile = "/etc/settings.txt"
+
+// clusterNameFromSettings returns the cluster's readable name, CubeCOS's
+// cubesys.controller, or "" when there is none.
+func clusterNameFromSettings() string {
+	f, err := os.Open(settingsFile)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		name, value, ok := strings.Cut(sc.Text(), "=")
+		if ok && strings.TrimSpace(name) == "cubesys.controller" {
+			return strings.Trim(strings.TrimSpace(value), `"'`)
+		}
+	}
+	return ""
+}
