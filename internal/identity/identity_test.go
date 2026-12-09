@@ -606,3 +606,32 @@ func TestEnrollmentShowsTheAdvisorsReason(t *testing.T) {
 		t.Errorf("err = %v, want the Advisor's reason", err)
 	}
 }
+
+// The cluster's readable name travels with the request, and an enroller
+// without one sends no field at all, so older Advisors decode it unchanged.
+func TestEnrollmentSendsTheClusterName(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{{"cube4510", "cube4510"}, {"", ""}} {
+		var sent []byte
+		ca, caKey := testCA(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent, _ = readAll(r)
+			writeSignedResponse(t, w, sent, ca, caKey)
+		}))
+		e := &Enroller{BaseURL: srv.URL, HTTPClient: srv.Client(), ClusterName: tc.name}
+		if _, err := e.Enroll(context.Background(), "210f282b7dff", "cube45", "pairing-token"); err != nil {
+			srv.Close()
+			t.Fatalf("Enroll: %v", err)
+		}
+		srv.Close()
+		var req enrollproto.Request
+		if err := json.Unmarshal(sent, &req); err != nil {
+			t.Fatal(err)
+		}
+		if req.ClusterName != tc.want || req.ClusterID != "210f282b7dff" {
+			t.Errorf("sent clusterName %q id %q, want %q id 210f282b7dff", req.ClusterName, req.ClusterID, tc.want)
+		}
+		if tc.name == "" && strings.Contains(string(sent), "clusterName") {
+			t.Error("an empty name was sent as a field")
+		}
+	}
+}

@@ -79,3 +79,31 @@ func TestClusterIDFromDriverOnAHandBuiltCluster(t *testing.T) {
 		t.Fatalf("clusterIDFromDriver() with no file = %q, want empty", got)
 	}
 }
+
+func TestClusterNameFromSettings(t *testing.T) {
+	for _, tc := range []struct{ name, contents, want string }{
+		{"the CubeCOS setting", "cubesys.region = RegionOne\ncubesys.controller = cube4510\n", "cube4510"},
+		{"no spaces", "cubesys.controller=cube4510\n", "cube4510"},
+		{"a longer key is not it", "cubesys.controller.vip = 10.0.0.1\n", ""},
+		{"absent", "net.hostname = cube45\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.txt")
+			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := settingsFile
+			settingsFile = path
+			t.Cleanup(func() { settingsFile = old })
+			if got := clusterNameFromSettings(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	old := settingsFile
+	settingsFile = filepath.Join(t.TempDir(), "missing")
+	defer func() { settingsFile = old }()
+	if got := clusterNameFromSettings(); got != "" {
+		t.Errorf("missing file: got %q", got)
+	}
+}
