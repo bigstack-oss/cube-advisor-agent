@@ -99,6 +99,30 @@ type Hello struct {
 // naming another node on the cluster's node list (ADR 0021).
 const ConsoleRelay = "console-relay"
 
+// ConsoleEchoState in Hello.Capabilities says the agent reports the console
+// PTY's echo state when a channel asks for it (ChannelOpen.EchoState).
+const ConsoleEchoState = "console-echo-state"
+
+// EchoMode is how the node's terminal treats typed keys.
+type EchoMode string
+
+const (
+	// EchoShown: the keys are echoed, by the terminal or by the program.
+	EchoShown EchoMode = "shown"
+	// EchoHidden: a no-echo prompt (ECHO off, ICANON on), e.g. a password.
+	EchoHidden EchoMode = "hidden"
+	// EchoUnknown: no PTY found, or a nested terminal (ssh, sudo, tmux …)
+	// holds the real one.
+	EchoUnknown EchoMode = "unknown"
+)
+
+// EchoState is the mode sampled right after the agent wrote the channel's
+// first In input bytes to sshd.
+type EchoState struct {
+	Mode EchoMode `json:"mode"`
+	In   uint64   `json:"in"`
+}
+
 // PeerReadsBroker in Hello.Brokers says host-ro also reads the cluster's
 // other nodes over their node-to-node SSH (host-ro --node NODE VIEW).
 const PeerReadsBroker = "host-ro-peers"
@@ -305,6 +329,11 @@ type ChannelOpen struct {
 	// Absent means false — a human console, byte-identical to what every SaaS
 	// sent before the field existed.
 	AgentDriven bool `json:"agentDriven,omitempty"`
+
+	// EchoState asks for the agent→SaaS side of a console ssh channel to be
+	// framed (tunnel.FrameWriter), with an EchoState after each input write.
+	// Sent only to an agent that lists ConsoleEchoState.
+	EchoState bool `json:"echoState,omitempty"`
 }
 
 // Validate checks an open request before the agent acts on it. The SaaS is
@@ -340,6 +369,10 @@ func (c ChannelOpen) Validate() error {
 	// mistake.
 	if c.AgentDriven && (c.Kind != ChannelConsole || c.Target.Kind != TargetSSH) {
 		return fmt.Errorf("tunnelproto: agent-driven mark is only for a console ssh channel, not %s/%s",
+			c.Kind, c.Target.Kind)
+	}
+	if c.EchoState && (c.Kind != ChannelConsole || c.Target.Kind != TargetSSH) {
+		return fmt.Errorf("tunnelproto: echo state is only for a console ssh channel, not %s/%s",
 			c.Kind, c.Target.Kind)
 	}
 	return nil

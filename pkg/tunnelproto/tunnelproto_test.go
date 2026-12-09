@@ -230,3 +230,18 @@ func TestIsControlRole(t *testing.T) {
 		}
 	}
 }
+
+func TestEchoStateOnlyOnConsoleSSH(t *testing.T) {
+	ssh := Target{Kind: TargetSSH, Name: "ctl1"}
+	if err := (ChannelOpen{Kind: ChannelConsole, Target: ssh, EchoState: true}).Validate(); err != nil {
+		t.Errorf("console ssh: %v", err)
+	}
+	web := Target{Kind: TargetWeb, Name: "dashboard"}
+	if err := (ChannelOpen{Kind: ChannelConsole, Target: web, EchoState: true}).Validate(); err == nil {
+		t.Error("console web with echo state was accepted")
+	}
+	b, _ := json.Marshal(ChannelOpen{Kind: ChannelConsole, Target: ssh})
+	if strings.Contains(string(b), "echoState") {
+		t.Errorf("unset echo state is on the wire: %s", b)
+	}
+}
