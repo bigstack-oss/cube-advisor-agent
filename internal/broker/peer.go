@@ -195,8 +195,9 @@ printf '\n##big\n'; find /var/log -xdev -type f -size +512M -mmin -1440 -printf 
 printf '\n##logdir\n'; du -sm /var/log 2>/dev/null
 true`,
 	// unowned is the host-namespace executables and scripts of running
-	// processes that no package owns, with their inode change times, and the
-	// booted firmware image's install date.
+	// processes that no package owns, with their inode change times, the
+	// booted firmware image's install date, and the agent binary's sha256 so
+	// the Advisor can tell its own agent from an unknown program.
 	"unowned": `p=$(python3 - <<'PY'
 ` + procsPy + `PY
 )
@@ -205,6 +206,7 @@ printf '##unowned\n'
 printf '%s\n' "$p" | awk -F'\t' -v ns="$ns" 'NF >= 5 && $5 == ns && $4 !~ / \(deleted\)$/ { print $4 } NF >= 6 && $5 == ns && $6 ~ /^\// && $6 !~ / \(deleted\)$/ { print $6 }' | sort -u |
   xargs -r -d '\n' rpm -qf 2>&1 | sed -n 's/^file \(.*\) is not owned by any package$/\1/p' | xargs -r -d '\n' stat -c '%Z	%n' 2>/dev/null
 printf '\n##installed\n'; part=$(sed -n 's/.*BOOT_IMAGE=\/Part\([12]\)\/.*/\1/p' /proc/cmdline); [ -n "$part" ] && sed -n 's/^install_date *= *//p' /boot/grub2/info$part
+printf '\n##agentsum\n'; sha256sum /usr/local/bin/cube-advisor-agent 2>/dev/null
 true`,
 }
 

@@ -284,7 +284,7 @@ func TestViewScriptsRunHere(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
-	for view, want := range map[string]string{"logsize": "##logdir", "unowned": "##installed", "procs": "\t", "facts": "##hostname", "errlog": "", "oom": ""} {
+	for view, want := range map[string]string{"logsize": "##logdir", "unowned": "##agentsum", "procs": "\t", "facts": "##hostname", "errlog": "", "oom": ""} {
 		out, errOut, err := RunScript(context.Background(), "", viewScripts[view], nil)
 		if err != nil || !strings.Contains(string(out), want) {
 			t.Errorf("%s: %v %q %q", view, err, out, errOut)
