@@ -156,7 +156,7 @@ func runCmd(args []string) int {
 		cons.Audit = relayAuditor(auditor)
 		capabilities = []string{tunnelproto.ConsoleRelay}
 	}
-	capabilities = append(capabilities, tunnelproto.JobsCapability, tunnelproto.PackageReceiveCapability,
+	capabilities = append(capabilities, tunnelproto.ConsoleEchoState, tunnelproto.JobsCapability, tunnelproto.PackageReceiveCapability,
 		tunnelproto.UpdateReadsCapability)
 	hello := helloFor(id.ClusterID, fp)
 	url := "wss://" + serverAddr + tunnel.WSPath

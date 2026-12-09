@@ -87,6 +87,10 @@ type Handler struct {
 
 	// Audit records each relay open, allowed or refused. Nil records nothing.
 	Audit func(node string, allowed bool, reason string)
+
+	// Sampler builds the echo sampler for ServeEcho; nil reads the PTY of
+	// the sshd session on the connection.
+	Sampler func(local net.Conn) EchoSampler
 }
 
 // Relays reports whether this handler serves channels for other nodes.
@@ -135,6 +139,10 @@ func (h *Handler) audit(node string, err error) {
 // against the identity this agent enrolled with, or a peer on the cluster's
 // node list when relaying is on (checkRelay).
 func (h *Handler) Serve(ctx context.Context, target string, rw io.ReadWriter) error {
+	return h.serve(ctx, target, rw, false)
+}
+
+func (h *Handler) serve(ctx context.Context, target string, rw io.ReadWriter, echo bool) error {
 	if target == "" {
 		return fmt.Errorf("%w: %q", ErrNotThisNode, target)
 	}
@@ -160,6 +168,9 @@ func (h *Handler) Serve(ctx context.Context, target string, rw io.ReadWriter) er
 	}
 	defer conn.Close()
 
+	if echo {
+		return pipeEcho(ctx, rw, conn, h.newSampler(conn))
+	}
 	return pipe(ctx, rw, conn)
 }
 

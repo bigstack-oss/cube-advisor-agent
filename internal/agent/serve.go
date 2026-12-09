@@ -158,7 +158,11 @@ func (s *Server) serveSSHConsole(ctx context.Context, ch *tunnel.Channel) {
 		_ = writeResult(ch, tunnelproto.ToolResult{OK: false, Error: tunnelproto.RefusedReason})
 		return
 	}
-	if err := s.Console.Serve(ctx, ch.Open.Target.Name, ch); err != nil {
+	serve := s.Console.Serve
+	if ch.Open.EchoState {
+		serve = s.Console.ServeEcho
+	}
+	if err := serve(ctx, ch.Open.Target.Name, ch); err != nil {
 		log.Printf("agent: console channel for %q ended: %v", ch.Open.Target.Name, err)
 	}
 }
