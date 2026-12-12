@@ -93,6 +93,15 @@ type Hello struct {
 	// Capabilities names optional features this agent serves, e.g.
 	// ConsoleRelay; empty from older agents.
 	Capabilities []string `json:"capabilities,omitempty"`
+
+	// WebTargets is the node's web allowlist at connect: target name to the
+	// host:port it dials. Empty from older agents means not reported.
+	WebTargets map[string]string `json:"webTargets,omitempty"`
+
+	// WebOrigins is the host:port each web target calls itself: the dial
+	// address, a wildcard or loopback host replaced by the node's external
+	// address. Empty from older agents means not reported.
+	WebOrigins map[string]string `json:"webOrigins,omitempty"`
 }
 
 // ConsoleRelay in Hello.Capabilities says the agent accepts a console channel

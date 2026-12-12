@@ -245,3 +245,22 @@ func TestEchoStateOnlyOnConsoleSSH(t *testing.T) {
 		t.Errorf("unset echo state is on the wire: %s", b)
 	}
 }
+
+// WebTargets and WebOrigins are additive: omitted when empty.
+func TestHelloWebTargetsWireName(t *testing.T) {
+	b, err := json.Marshal(Hello{ClusterID: "c", WebTargets: map[string]string{"cube-cmp": "10.91.0.249:443"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(b), `"webTargets":{"cube-cmp":"10.91.0.249:443"}`) {
+		t.Errorf("hello %s missing webTargets", b)
+	}
+	b, _ = json.Marshal(Hello{ClusterID: "c", WebOrigins: map[string]string{"cube-cos": "10.32.1.210:443"}})
+	if !contains(string(b), `"webOrigins":{"cube-cos":"10.32.1.210:443"}`) {
+		t.Errorf("hello %s missing webOrigins", b)
+	}
+	b, _ = json.Marshal(Hello{ClusterID: "c"})
+	if contains(string(b), "webTargets") || contains(string(b), "webOrigins") {
+		t.Errorf("unset webTargets/webOrigins must be omitted: %s", b)
+	}
+}
