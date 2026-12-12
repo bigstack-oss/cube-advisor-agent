@@ -88,3 +88,15 @@ const (
 	ReasonWithdrawn = "withdrawn"
 	ReasonUnknown   = "unknown"
 )
+
+// CheckPath asks whether a token would enrol this node, without using it, so
+// the node changes nothing on a refusal (ENROL-R2c). 204 when it would; a
+// refusal answers as Path does.
+const CheckPath = "/api/v1/enroll/check"
+
+// CheckRequest names the node the token is checked for.
+type CheckRequest struct {
+	ClusterID       string `json:"clusterId"`
+	NodeID          string `json:"nodeId"`
+	ProtocolVersion int    `json:"protocolVersion,omitempty"`
+}

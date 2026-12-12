@@ -20,6 +20,8 @@ import (
 var (
 	ErrTokenRejected   = errors.New("identity: pairing token rejected")
 	ErrAlreadyEnrolled = errors.New("identity: this node already has an identity")
+	// ErrCheckUnsupported: the Advisor predates the token check.
+	ErrCheckUnsupported = errors.New("identity: this Advisor cannot check a token before it is used")
 )
 
 // TokenRefusedError is a token the Advisor refused, and why (ENROL-R2c).
@@ -176,6 +178,49 @@ func (e *Enroller) Enroll(ctx context.Context, clusterID, nodeID, token string) 
 		return nil, err
 	}
 	return id, nil
+}
+
+// Check asks the Advisor whether token would enrol nodeID into clusterID,
+// without using it (ENROL-R2c). nil means it would; a refusal is a
+// *TokenRefusedError; ErrCheckUnsupported means the Advisor cannot say.
+func (e *Enroller) Check(ctx context.Context, clusterID, nodeID, token string) error {
+	if token == "" {
+		return fmt.Errorf("identity: enrollment needs a pairing token")
+	}
+	body, err := json.Marshal(enrollproto.CheckRequest{
+		ClusterID: clusterID, NodeID: nodeID, ProtocolVersion: tunnelproto.Version,
+	})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, enrollTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		e.BaseURL+enrollproto.CheckPath, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := e.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: enrollTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("identity: enrollment service unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return refusal(resp)
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return ErrCheckUnsupported
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<10))
+	return fmt.Errorf("identity: enrollment check failed (%s): %s", resp.Status, bytes.TrimSpace(msg))
 }
 
 // EnrollAndSave is the operator-facing path: enroll, then persist to dir.

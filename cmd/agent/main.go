@@ -42,7 +42,9 @@ const (
 	exitUnreachable  = 5 // network or service problem, worth retrying
 	// 6 is exitConfigBroken (config.go).
 	exitNotTold = 7 // unenroll: the Advisor could not be told
-	exitFailed  = 1
+	// enroll -check: the Advisor predates the check; enrol as before.
+	exitCheckUnsupported = 8
+	exitFailed           = 1
 )
 
 func main() {
@@ -85,7 +87,9 @@ func dispatch(args []string) int {
 func usage() {
 	fmt.Fprintf(os.Stderr, `cube-advisor-agent %s
 
-  enroll  -server <url> [-token <t> | -token-file <path> | -token-stdin] [-tunnel <host:port>]
+  enroll  -server <url> [-token <t> | -token-file <path> | -token-stdin] [-tunnel <host:port>] [-check]
+          -check: only ask whether the token would enrol this node; exit 0 yes,
+          %d refused (the reason is printed), %d this Advisor cannot check
   run     [-server <host:port>] [-dir <path>] [-audit <path>]
   unenroll [-timeout 10s] [-reason <text>] [-server <host:port>] [-dir <path>]
           tell the Advisor the customer cut this cluster off; deletes nothing.
@@ -94,7 +98,7 @@ func usage() {
   status
   job     start|status|stop|list
   version
-`, version, exitNotTold)
+`, version, exitTokenRefused, exitCheckUnsupported, exitNotTold)
 }
 
 // deriveTunnelAddr computes the tunnel address run should persist-and-use when
@@ -124,6 +128,8 @@ func enrollCmd(args []string) int {
 	tokenFile := fs.String("token-file", "", "read the pairing token from a file")
 	tokenStdin := fs.Bool("token-stdin", false, "read the pairing token from stdin")
 	force := fs.Bool("force", false, "replace an existing identity")
+	check := fs.Bool("check", false,
+		"only ask the Advisor whether the token would enrol this node; does not use it and writes nothing")
 	tunnel := fs.String("tunnel", "",
 		"SaaS tunnel address to persist for `run`, host:port (default: -server's host on port "+defaultTunnelPort+")")
 	clusterName := fs.String("cluster-name", "",
@@ -182,6 +188,9 @@ func enrollCmd(args []string) int {
 		*clusterName = clusterNameFromSettings()
 	}
 	e := &identity.Enroller{BaseURL: strings.TrimRight(*server, "/"), AgentVersion: version, ClusterName: *clusterName}
+	if *check {
+		return checkToken(ctx, e, *cluster, resolvedNode, tok)
+	}
 	var id *identity.Identity
 	if *force {
 		// The server answers first; the old identity is removed only once a
@@ -258,6 +267,29 @@ func enrollCmd(args []string) int {
 	fmt.Printf("Fingerprint: %s\n", fp)
 	fmt.Printf("Compare this with the fingerprint shown by the Advisor before approving.\n")
 	return exitOK
+}
+
+// checkToken is enroll -check: the Advisor's answer for the token, with
+// nothing written (ENROL-R2c). The wrapper runs it before it installs anything.
+func checkToken(ctx context.Context, e *identity.Enroller, cluster, node, tok string) int {
+	err := e.Check(ctx, cluster, node, tok)
+	var refused *identity.TokenRefusedError
+	switch {
+	case err == nil:
+		fmt.Println("The Advisor accepts this enrolment token.")
+		return exitOK
+	case errors.As(err, &refused):
+		fmt.Fprintln(os.Stderr, refused.Error())
+		return exitTokenRefused
+	case errors.Is(err, identity.ErrCheckUnsupported):
+		fmt.Fprintln(os.Stderr, "enroll: this Advisor cannot check a token before it is used")
+		return exitCheckUnsupported
+	case strings.Contains(err.Error(), "unreachable"):
+		fmt.Fprintf(os.Stderr, "enroll: %v\n", err)
+		return exitUnreachable
+	}
+	fmt.Fprintf(os.Stderr, "enroll: %v\n", err)
+	return exitFailed
 }
 
 func statusCmd(args []string) int {
