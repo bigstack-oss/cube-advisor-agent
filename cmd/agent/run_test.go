@@ -2,9 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/bigstack-oss/cube-advisor-agent/internal/console"
 	"github.com/bigstack-oss/cube-advisor-agent/internal/identity"
 	"github.com/bigstack-oss/cube-advisor-agent/pkg/tunnelproto"
 )
@@ -82,5 +86,79 @@ func TestHelloCarriesTheCapabilities(t *testing.T) {
 	capabilities = []string{tunnelproto.ConsoleRelay}
 	if got := helloFor("c", "f").Capabilities; len(got) != 1 || got[0] != "console-relay" {
 		t.Fatalf("Capabilities = %v, want [console-relay]", got)
+	}
+}
+
+func TestHelloWithWebTargetsReadsTheFileEachTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "web-targets.json")
+	if got := helloWithWebTargets(helloFor("c", "f"), path).WebTargets; got != nil {
+		t.Fatalf("no file: WebTargets = %v, want none", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"cube-cmp":"10.91.0.249:443"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := helloWithWebTargets(helloFor("c", "f"), path).WebTargets; got["cube-cmp"] != "10.91.0.249:443" || len(got) != 1 {
+		t.Fatalf("WebTargets = %v", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"cube-cmp":"10.32.1.82:443"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := helloWithWebTargets(helloFor("c", "f"), path).WebTargets; got["cube-cmp"] != "10.32.1.82:443" {
+		t.Fatalf("changed file not re-read: %v", got)
+	}
+	if err := os.WriteFile(path, []byte(`not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := helloWithWebTargets(helloFor("c", "f"), path).WebTargets; got != nil {
+		t.Fatalf("malformed file: WebTargets = %v, want none", got)
+	}
+}
+
+func TestWebOriginsReplaceAWildcardWithTheExternalAddress(t *testing.T) {
+	a := console.WebAllowlist{
+		"cube-cmp":      "10.32.45.101:443",
+		"cube-cos":      "0.0.0.0:443",
+		"cube-cos-saml": "127.0.0.1:10443",
+		"local":         "localhost:8080",
+		"v6":            "[::]:9443",
+	}
+	got := webOrigins(a, "10.32.45.10")
+	want := map[string]string{
+		"cube-cmp":      "10.32.45.101:443",
+		"cube-cos":      "10.32.45.10:443",
+		"cube-cos-saml": "10.32.45.10:10443",
+		"local":         "10.32.45.10:8080",
+		"v6":            "10.32.45.10:9443",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("webOrigins = %v, want %v", got, want)
+	}
+	got = webOrigins(a, "")
+	if !reflect.DeepEqual(got, map[string]string{"cube-cmp": "10.32.45.101:443"}) {
+		t.Fatalf("no external: webOrigins = %v, want only the routable target", got)
+	}
+	if got := webOrigins(console.WebAllowlist{"cube-cos": "0.0.0.0:443"}, ""); got != nil {
+		t.Fatalf("webOrigins = %v, want none", got)
+	}
+}
+
+func TestHelloReadsTheExternalAddressFromSettings(t *testing.T) {
+	dir := t.TempDir()
+	old := settingsFile
+	settingsFile = filepath.Join(dir, "settings.txt")
+	t.Cleanup(func() { settingsFile = old })
+	if err := os.WriteFile(settingsFile, []byte("cubesys.role = control\ncubesys.external = 10.32.1.210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "web-targets.json")
+	if err := os.WriteFile(path, []byte(`{"cube-cos":"0.0.0.0:443","cube-cmp":"10.32.1.82:443"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := helloWithWebTargets(helloFor("c", "f"), path)
+	if h.WebTargets["cube-cos"] != "0.0.0.0:443" {
+		t.Errorf("WebTargets = %v, want the dial address as written", h.WebTargets)
+	}
+	if h.WebOrigins["cube-cos"] != "10.32.1.210:443" || h.WebOrigins["cube-cmp"] != "10.32.1.82:443" {
+		t.Errorf("WebOrigins = %v", h.WebOrigins)
 	}
 }

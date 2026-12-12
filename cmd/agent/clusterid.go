@@ -70,3 +70,20 @@ func clusterNameFromSettings() string {
 	}
 	return ""
 }
+
+// settingFromFile is one `key = value` setting from settingsFile, or "".
+func settingFromFile(key string) string {
+	f, err := os.Open(settingsFile)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		name, value, ok := strings.Cut(sc.Text(), "=")
+		if ok && strings.TrimSpace(name) == key {
+			return strings.Trim(strings.TrimSpace(value), `"'`)
+		}
+	}
+	return ""
+}

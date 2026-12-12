@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"strings"
 	"syscall"
 	"time"
 
@@ -169,7 +170,7 @@ func runCmd(args []string) int {
 		if err != nil {
 			return nil, err
 		}
-		sess, err := tunnel.Dial(ctx, conn, hello)
+		sess, err := tunnel.Dial(ctx, conn, helloWithWebTargets(hello, *webTargets))
 		if err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -286,6 +287,53 @@ func helloFor(clusterID, fingerprint string) tunnelproto.Hello {
 		NodeRole:        nodeRole(),
 		Capabilities:    capabilities,
 	}
+}
+
+// helloWithWebTargets adds the web allowlist as the file reads now, and the
+// origin each target calls itself; an unreadable file reports none.
+func helloWithWebTargets(h tunnelproto.Hello, path string) tunnelproto.Hello {
+	a, err := console.LoadWebAllowlist(path)
+	if err != nil {
+		log.Printf("agent: web targets not reported: %v", err)
+		return h
+	}
+	if len(a) > 0 {
+		h.WebTargets = map[string]string(a)
+		h.WebOrigins = webOrigins(a, settingFromFile("cubesys.external"))
+	}
+	return h
+}
+
+// webOrigins is each target's dial address, with a wildcard or loopback host
+// replaced by the node's external address; left out when that is unknown.
+func webOrigins(a console.WebAllowlist, external string) map[string]string {
+	out := map[string]string{}
+	for name, hostport := range a {
+		host, port, err := net.SplitHostPort(hostport)
+		if err != nil {
+			continue
+		}
+		if localHost(host) {
+			if external == "" {
+				continue
+			}
+			hostport = net.JoinHostPort(external, port)
+		}
+		out[name] = hostport
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// localHost reports a wildcard or loopback host, meaning "this node".
+func localHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && (ip.IsUnspecified() || ip.IsLoopback())
 }
 
 // capabilities is set once the console handler is built.
