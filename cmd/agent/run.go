@@ -107,6 +107,9 @@ func runCmd(args []string) int {
 	if broker.KubeAvailable() {
 		brk.KubeRun = broker.LocalKubeRun
 	}
+	if broker.AppfwAvailable() {
+		brk.Appfw = &broker.Appfw{}
+	}
 	if err := brk.Start(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "run: brokers not started: %v\n", err)
 	} else {
@@ -120,6 +123,9 @@ func runCmd(args []string) int {
 		}
 		if brk.KubeRun != nil {
 			servedBrokers = append(servedBrokers, "kube-ro")
+		}
+		if brk.Appfw != nil {
+			servedBrokers = append(servedBrokers, tunnelproto.AppfwBroker)
 		}
 	}
 	// Every per-cluster setting the operator configured, through the one path

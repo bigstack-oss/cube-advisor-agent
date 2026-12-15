@@ -71,6 +71,8 @@ type Server struct {
 	// KubeRun runs `kubectl args...` against the node's k3s; nil refuses
 	// kube-ro's calls.
 	KubeRun func(ctx context.Context, args []string) (stdout, stderr []byte, err error)
+	// Appfw backs appfw-ro and the Console's appfw-shell; nil refuses.
+	Appfw *Appfw
 
 	mu      sync.Mutex
 	table   []CephCommand
@@ -98,9 +100,14 @@ func (s *Server) Start(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.Appfw != nil {
+		if err := s.Appfw.writeShell(bin); err != nil {
+			return err
+		}
+	}
 	for name, h := range map[string]http.Handler{"prom.sock": http.HandlerFunc(s.prom), "ceph.sock": http.HandlerFunc(s.ceph),
 		"host.sock": http.HandlerFunc(s.host), "os.sock": http.HandlerFunc(s.openstack), "net.sock": http.HandlerFunc(s.net),
-		"kube.sock": http.HandlerFunc(s.kube)} {
+		"kube.sock": http.HandlerFunc(s.kube), "appfw.sock": http.HandlerFunc(s.appfw)} {
 		path := filepath.Join(s.Dir, name)
 		_ = os.Remove(path)
 		l, err := net.Listen("unix", path)
@@ -384,5 +391,18 @@ H="` + CallHeader + `: ${ADVISOR_CALL_ID:-}"
 python3 -c 'import json,sys; print(json.dumps({"args": sys.argv[1:]}))' "$@" |
   curl -sS --max-time 90 --unix-socket "$S" -H "$H" -H 'Content-Type: application/json' --data-binary @- http://broker/run
 `
-	return map[string]string{"prom": prom, "ceph-ro": ceph, "host-ro": host, "os-ro": osro, "net-ro": netro, "kube-ro": kubero}
+	appfwro := `#!/bin/sh
+# appfw-ro: read-only kubectl on app-framework, where CubeCMP and CubeAIR run.
+#   appfw-ro status                         ready, unreachable, absent or unknown, as JSON
+#   appfw-ro get pods -n cube-portal -o wide     appfw-ro describe pod -n NS POD
+#   appfw-ro logs -n NS POD --tail 200 [--previous]     appfw-ro events -A
+# Secrets, exec, port-forward, proxies to apps, watch and follow are refused.
+S=` + dir + `/appfw.sock
+H="` + CallHeader + `: ${ADVISOR_CALL_ID:-}"
+[ $# -gt 0 ] || { sed -n '2,6p' "$0" >&2; exit 2; }
+[ "$1" = status ] && exec curl -sS --max-time 90 --unix-socket "$S" -H "$H" http://broker/status
+python3 -c 'import json,sys; print(json.dumps({"args": sys.argv[1:]}))' "$@" |
+  curl -sS --max-time 90 --unix-socket "$S" -H "$H" -H 'Content-Type: application/json' --data-binary @- http://broker/run
+`
+	return map[string]string{"appfw-ro": appfwro, "prom": prom, "ceph-ro": ceph, "host-ro": host, "os-ro": osro, "net-ro": netro, "kube-ro": kubero}
 }

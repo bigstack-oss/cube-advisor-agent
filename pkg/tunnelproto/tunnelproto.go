@@ -140,6 +140,16 @@ const PeerReadsBroker = "host-ro-peers"
 // (pkg/facts), on this node and on its peers.
 const PeerFactsBroker = "host-ro-facts"
 
+// AppfwBroker in Hello.Brokers says the node reaches app-framework: appfw-ro
+// reads it, and `sudo -n AppfwShell` opens the Console's kubectl shell there.
+const AppfwBroker = "appfw-ro"
+
+// AppfwShell is the command a Console session on app-framework runs.
+const AppfwShell = "/run/cube-advisor-agent/broker/bin/appfw-shell"
+
+// AppfwKubeConfig is app-framework's kubeconfig on such a node (root, 0600).
+const AppfwKubeConfig = "/run/cube-advisor-agent/appfw/kubeconfig"
+
 // PeerUnreachable starts a peer read's answer when the node could not be
 // reached.
 const PeerUnreachable = "peer not reachable"
