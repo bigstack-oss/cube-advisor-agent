@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,8 +19,11 @@ import (
 
 // App-framework is the RKE2 cluster Rancher runs on CubeCOS VMs for CubeCMP
 // and CubeAIR. The agent reaches it the way CubeCOS's own sdk_app.sh does:
-// the framework is the Rancher cluster other than "local", and its kubeconfig
-// comes from `rancher cluster kf`, kept 0600 under DefaultAppfwDir.
+// the framework is a Rancher cluster other than "local", and its kubeconfig
+// comes from `rancher cluster kf`, kept 0600 under DefaultAppfwDir. CubeCMP
+// adds its own RKE2 clusters to the same Rancher, so with several listed the
+// framework is the one appctl's kubeconfig points at, or the one named as the
+// installer names it.
 const (
 	DefaultAppfwRancher = "/usr/local/bin/rancher"
 	DefaultAppfwDir     = "/run/cube-advisor-agent/appfw"
@@ -53,9 +58,16 @@ type Appfw struct {
 	Kubectl func(ctx context.Context, kubeconfig string, args []string) (stdout, stderr []byte, err error)
 	// Legacy is appctl's kubeconfig; "" is LegacyAppfwKubeConfig.
 	Legacy string
+	// RancherPath is the Rancher CLI the default Rancher runs; "" is
+	// DefaultAppfwRancher.
+	RancherPath string
 
-	mu sync.Mutex
+	mu   sync.Mutex
+	last string // the last state logged
 }
+
+// appfwNames are the names the installers give app-framework.
+var appfwNames = []string{"app-framework", "appfw"}
 
 // AppfwAvailable says this node has the Rancher CLI, so it can reach
 // app-framework.
@@ -80,7 +92,39 @@ func (a *Appfw) rancher(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, DefaultAppfwRancher, args...).Output()
+	bin := a.RancherPath
+	if bin == "" {
+		bin = DefaultAppfwRancher
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = rancherEnv(os.Environ())
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	out, err := cmd.Output()
+	if err != nil && errOut.Len() > 0 {
+		err = fmt.Errorf("%v: %s", err, lastLine(errOut.String()))
+	}
+	return out, err
+}
+
+// rancherEnv is env with HOME set: systemd starts the agent without one, and
+// the Rancher CLI refuses to run then ("$HOME is not defined").
+func rancherEnv(env []string) []string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "HOME="); ok && v != "" {
+			return env
+		}
+	}
+	home := "/root"
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		home = u.HomeDir
+	}
+	return append(env, "HOME="+home)
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 func (a *Appfw) kubectl(ctx context.Context, kc string, args []string) ([]byte, []byte, error) {
@@ -100,29 +144,91 @@ func (a *Appfw) kubectl(ctx context.Context, kc string, args []string) ([]byte, 
 	return out.Bytes(), errOut.Bytes(), err
 }
 
-// framework names the Rancher cluster that is not "local"; "" when none.
+// framework names app-framework among the Rancher clusters; "" when Rancher
+// lists none but "local". One other cluster is the framework; among several
+// it is the one appctl's kubeconfig points at, else the one with an
+// installer's name, else none can be told apart and that is an error.
 func (a *Appfw) framework(ctx context.Context) (string, error) {
-	out, err := a.rancher(ctx, "cluster", "ls", "--format", "{{.Cluster.Name}}")
+	out, err := a.rancher(ctx, "cluster", "ls", "--format", "{{.Cluster.ID}} {{.Cluster.Name}}")
 	if err != nil {
 		return "", err
 	}
+	type cluster struct{ id, name string }
+	var cs []cluster
 	for _, l := range strings.Split(string(out), "\n") {
-		if l = strings.TrimSpace(l); l != "" && l != "local" {
-			return l, nil
+		f := strings.Fields(l)
+		if len(f) == 0 {
+			continue
+		}
+		c := cluster{id: f[0], name: f[len(f)-1]}
+		if c.id == "local" || c.name == "local" {
+			continue
+		}
+		cs = append(cs, c)
+	}
+	switch len(cs) {
+	case 0:
+		return "", nil
+	case 1:
+		return cs[0].name, nil
+	}
+	if id := legacyClusterID(a.legacy()); id != "" {
+		for _, c := range cs {
+			if c.id == id {
+				return c.name, nil
+			}
 		}
 	}
-	return "", nil
+	for _, n := range appfwNames {
+		for _, c := range cs {
+			if c.name == n {
+				return c.name, nil
+			}
+		}
+	}
+	names := make([]string, len(cs))
+	for i, c := range cs {
+		names[i] = c.name
+	}
+	return "", fmt.Errorf("rancher lists %d clusters (%s) and none is app-framework", len(cs), strings.Join(names, ", "))
+}
+
+func (a *Appfw) legacy() string {
+	if a.Legacy != "" {
+		return a.Legacy
+	}
+	return LegacyAppfwKubeConfig
+}
+
+// legacyClusterID is the Rancher cluster id appctl's kubeconfig points at
+// (its server ends /k8s/clusters/<id>); "" when it names none.
+func legacyClusterID(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if !strings.HasPrefix(l, "server:") {
+			continue
+		}
+		_, id, ok := strings.Cut(l, "/k8s/clusters/")
+		if !ok {
+			continue
+		}
+		id = strings.Trim(id, "\"' /")
+		if id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // fetch writes a fresh kubeconfig for fw, falling back to appctl's copy.
 func (a *Appfw) fetch(ctx context.Context, fw string) error {
 	kc, err := a.rancher(ctx, "cluster", "kf", fw)
 	if err != nil || len(bytes.TrimSpace(kc)) == 0 {
-		legacy := a.Legacy
-		if legacy == "" {
-			legacy = LegacyAppfwKubeConfig
-		}
-		b, lerr := os.ReadFile(legacy)
+		b, lerr := os.ReadFile(a.legacy())
 		if lerr != nil || len(bytes.TrimSpace(b)) == 0 {
 			if err == nil {
 				err = errors.New("rancher returned an empty kubeconfig")
@@ -163,6 +269,22 @@ func (a *Appfw) trustRancher(ctx context.Context, kc string, body []byte) {
 func (a *Appfw) Status(ctx context.Context) AppfwStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	st := a.status(ctx)
+	line := "agent: app-framework is " + st.State
+	if st.Framework != "" {
+		line += " (" + st.Framework + ")"
+	}
+	if st.Error != "" {
+		line += ": " + st.Error
+	}
+	if line != a.last {
+		a.last = line
+		log.Print(line)
+	}
+	return st
+}
+
+func (a *Appfw) status(ctx context.Context) AppfwStatus {
 	fw, err := a.framework(ctx)
 	if err != nil {
 		return AppfwStatus{State: AppfwUnknown, Error: "rancher: " + firstLine(err)}

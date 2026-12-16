@@ -254,6 +254,9 @@ func enrollCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "enroll: enrolled, but could not remove the console trust left from before: %v\n", err)
 		case dropped:
 			fmt.Println("Console access: not granted; removed the console trust left from before")
+		default:
+			// A connected cluster keeps its console choice whatever the token says (ENROL-R7c).
+			fmt.Println("Console access: not granted by the Advisor for this cluster")
 		}
 	} else if id.ConsoleCA != "" {
 		if err := identity.RecordConsoleCA(*dir, id.ConsoleCA); err != nil {

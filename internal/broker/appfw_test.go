@@ -25,6 +25,7 @@ type fakeAppfw struct {
 	ready      bool
 	ran        [][]string
 	kubeconfig string
+	kfFor      string
 }
 
 func (f *fakeAppfw) appfw(t *testing.T) *Appfw {
@@ -34,6 +35,7 @@ func (f *fakeAppfw) appfw(t *testing.T) *Appfw {
 			case "cluster ls":
 				return []byte(f.frameworks), f.lsErr
 			case "cluster kf":
+				f.kfFor = args[2]
 				return []byte(f.kf), nil
 			}
 			return nil, errors.New("unexpected rancher " + strings.Join(args, " "))
@@ -222,4 +224,94 @@ func TestAppfwPathsMatchTunnelproto(t *testing.T) {
 	if got := AppfwShellPath(DefaultDir); got != tunnelproto.AppfwShell {
 		t.Errorf("shell %s, tunnelproto %s", got, tunnelproto.AppfwShell)
 	}
+}
+
+// cube-r730, run 11: CubeCMP had added four RKE2 clusters to the same
+// Rancher, so "the first cluster that is not local" was a CMP tenant cluster.
+const r730Clusters = "c-m-75kb2xzb test1210\nc-m-bqjcbbgz demotest2\nc-m-tj4q74h8 cmp-test2\n" +
+	"c-m-w5fcrrzh demo1210\nc-m-wxtjjqtl appfw\nlocal local\n"
+
+func TestAppfwFindsTheFrameworkAmongCMPClusters(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, ls, legacy, want string
+	}{
+		{"installer name", r730Clusters, "", "appfw"},
+		{"cubecos installer name", "c-1 cmp-a\nc-2 app-framework\nc-3 cmp-b\nlocal local\n", "", "app-framework"},
+		{"appctl kubeconfig wins", "c-1 cmp-a\nc-2 fw-lab\nc-3 appfw\nlocal local\n",
+			"clusters:\n- cluster:\n    server: \"https://10.32.1.210:10443/k8s/clusters/c-2\"\n", "fw-lab"},
+		{"one other cluster", "c-9 my-framework\nlocal local\n", "", "my-framework"},
+		{"names only", "local\nappfw\n", "", "appfw"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := fakeAppfw{frameworks: c.ls, kf: "apiVersion: v1\n", ready: true}
+			a := f.appfw(t)
+			if c.legacy != "" {
+				if err := os.WriteFile(a.Legacy, []byte(c.legacy), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := a.Status(ctx)
+			if st.State != AppfwReady || st.Framework != c.want || f.kfFor != c.want {
+				t.Fatalf("status %+v, kubeconfig of %q; want ready %s", st, f.kfFor, c.want)
+			}
+		})
+	}
+}
+
+// Three CMP clusters and none that is app-framework: the agent says it can't
+// tell, naming them, rather than shelling into a tenant's cluster.
+func TestAppfwRefusesToGuessAmongClusters(t *testing.T) {
+	f := fakeAppfw{frameworks: "c-1 test1210\nc-2 demotest2\nc-3 cmp-test2\nlocal local\n", kf: "apiVersion: v1\n", ready: true}
+	a := f.appfw(t)
+	st := a.Status(context.Background())
+	if st.State != AppfwUnknown || !strings.Contains(st.Error, "test1210, demotest2, cmp-test2") || f.kfFor != "" {
+		t.Fatalf("status %+v, kubeconfig of %q", st, f.kfFor)
+	}
+}
+
+// cube-r730, run 11: systemd starts the agent with no HOME, and the Rancher
+// CLI then exits "$HOME is not defined", so app-framework was never seen.
+func TestAppfwRunsRancherWithoutHome(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "rancher")
+	script := "#!/bin/sh\n[ -n \"$HOME\" ] || { echo 'level=fatal msg=\"$HOME is not defined\"' >&2; exit 1; }\n" +
+		"case \"$1 $2\" in\n\"cluster ls\") printf '" + strings.ReplaceAll(r730Clusters, "\n", "\\n") + "' ;;\n" +
+		"\"cluster kf\") echo 'apiVersion: v1' ;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	f := fakeAppfw{ready: true}
+	a := f.appfw(t)
+	a.Rancher, a.RancherPath = nil, bin
+	if st := a.Status(context.Background()); st.State != AppfwReady || st.Framework != "appfw" {
+		t.Fatalf("status %+v, want ready appfw", st)
+	}
+	// Rancher's own complaint reaches the status when it still fails.
+	a.RancherPath = filepath.Join(t.TempDir(), "missing")
+	if st := a.Status(context.Background()); st.State != AppfwUnknown || st.Error == "" {
+		t.Fatalf("status %+v, want unknown with a reason", st)
+	}
+}
+
+func TestRancherEnvSetsHomeOnlyWhenUnset(t *testing.T) {
+	if got := rancherEnv([]string{"PATH=/usr/bin"}); !slicesContainsPrefix(got, "HOME=/") {
+		t.Fatalf("no HOME added: %v", got)
+	}
+	if got := rancherEnv([]string{"PATH=/usr/bin", "HOME="}); !slicesContainsPrefix(got, "HOME=/") {
+		t.Fatalf("empty HOME kept: %v", got)
+	}
+	in := []string{"HOME=/home/x"}
+	if got := rancherEnv(in); len(got) != 1 || got[0] != "HOME=/home/x" {
+		t.Fatalf("HOME changed: %v", got)
+	}
+}
+
+func slicesContainsPrefix(s []string, p string) bool {
+	for _, v := range s {
+		if strings.HasPrefix(v, p) {
+			return true
+		}
+	}
+	return false
 }

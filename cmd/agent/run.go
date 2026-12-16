@@ -126,6 +126,8 @@ func runCmd(args []string) int {
 		}
 		if brk.Appfw != nil {
 			servedBrokers = append(servedBrokers, tunnelproto.AppfwBroker)
+			// One look at start, so the journal says what this node sees.
+			go brk.Appfw.Status(context.Background())
 		}
 	}
 	// Every per-cluster setting the operator configured, through the one path
