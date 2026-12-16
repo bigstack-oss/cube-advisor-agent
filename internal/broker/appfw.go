@@ -35,7 +35,8 @@ const (
 // App-framework states, as GET /status reports them.
 const (
 	AppfwAbsent      = "absent"      // Rancher lists no framework
-	AppfwReady       = "ready"       // its API answers /readyz
+	AppfwReady       = "ready"       // its API answers GET /version
+	AppfwRefused     = "refused"     // its API answers, but with 401 or 403
 	AppfwUnreachable = "unreachable" // listed, but its API does not answer
 	AppfwUnknown     = "unknown"     // Rancher itself did not answer
 )
@@ -293,23 +294,35 @@ func (a *Appfw) status(ctx context.Context) AppfwStatus {
 		_ = os.Remove(a.KubeConfig())
 		return AppfwStatus{State: AppfwAbsent}
 	}
-	probe := func() error {
-		_, errOut, err := a.kubectl(ctx, a.KubeConfig(), []string{"--request-timeout=10s", "get", "--raw", "/readyz"})
-		if err != nil && len(errOut) > 0 {
-			return errors.New(strings.TrimSpace(string(errOut)))
+	if _, serr := os.Stat(a.KubeConfig()); serr == nil {
+		if st := a.probe(ctx, fw); st.State == AppfwReady {
+			return st
 		}
-		return err
-	}
-	if _, serr := os.Stat(a.KubeConfig()); serr == nil && probe() == nil {
-		return AppfwStatus{State: AppfwReady, Framework: fw}
 	}
 	if err := a.fetch(ctx, fw); err != nil {
 		return AppfwStatus{State: AppfwUnreachable, Framework: fw, Error: firstLine(err)}
 	}
-	if err := probe(); err != nil {
-		return AppfwStatus{State: AppfwUnreachable, Framework: fw, Error: firstLine(err)}
+	return a.probe(ctx, fw)
+}
+
+// probe reads /version, which every apiserver and Rancher's cluster proxy
+// serve to any user; Rancher's proxy answers 404 for /readyz and /livez.
+func (a *Appfw) probe(ctx context.Context, fw string) AppfwStatus {
+	_, errOut, err := a.kubectl(ctx, a.KubeConfig(), []string{"--request-timeout=10s", "get", "--raw", "/version"})
+	if err == nil {
+		return AppfwStatus{State: AppfwReady, Framework: fw}
 	}
-	return AppfwStatus{State: AppfwReady, Framework: fw}
+	if len(errOut) > 0 {
+		err = errors.New(strings.TrimSpace(string(errOut)))
+	}
+	why := firstLine(err)
+	switch {
+	case strings.Contains(why, "(Unauthorized)"):
+		return AppfwStatus{State: AppfwRefused, Framework: fw, Error: "401 Unauthorized: " + why}
+	case strings.Contains(why, "(Forbidden)"):
+		return AppfwStatus{State: AppfwRefused, Framework: fw, Error: "403 Forbidden: " + why}
+	}
+	return AppfwStatus{State: AppfwUnreachable, Framework: fw, Error: why}
 }
 
 // Run runs a checked kube-ro call against app-framework.
