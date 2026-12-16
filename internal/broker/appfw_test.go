@@ -17,12 +17,15 @@ import (
 )
 
 // fakeAppfw is app-framework as Rancher and kubectl show it: frameworks is
-// what `rancher cluster ls` prints, ready whether /readyz answers.
+// what `rancher cluster ls` prints, ready whether its API answers, refused
+// the stderr of an API that turns the caller away. Like Rancher's cluster
+// proxy, it answers 404 for /readyz and /livez.
 type fakeAppfw struct {
 	frameworks string
 	lsErr      error
 	kf         string
 	ready      bool
+	refused    string
 	ran        [][]string
 	kubeconfig string
 	kfFor      string
@@ -45,6 +48,12 @@ func (f *fakeAppfw) appfw(t *testing.T) *Appfw {
 			if args[0] == "config" {
 				return []byte("appfw"), nil, nil
 			}
+			if len(args) == 4 && args[1] == "get" && args[2] == "--raw" && (args[3] == "/readyz" || args[3] == "/livez") {
+				return nil, []byte("Error from server (NotFound): the server could not find the requested resource\n"), errors.New("exit status 1")
+			}
+			if f.refused != "" {
+				return nil, []byte(f.refused), errors.New("exit status 1")
+			}
 			if !f.ready {
 				return nil, []byte("Unable to connect to the server: dial tcp 10.32.1.210:10443: i/o timeout\n"), errors.New("exit status 1")
 			}
@@ -63,6 +72,10 @@ func TestAppfwStatusFollowsRancherAndTheAPI(t *testing.T) {
 		{"ready", fakeAppfw{frameworks: "local\nappfw\n", kf: "apiVersion: v1\n", ready: true}, AppfwReady},
 		{"api down", fakeAppfw{frameworks: "local\nappfw\n", kf: "apiVersion: v1\n"}, AppfwUnreachable},
 		{"no kubeconfig", fakeAppfw{frameworks: "appfw\n", ready: true}, AppfwUnreachable},
+		{"forbidden", fakeAppfw{frameworks: "appfw\n", kf: "apiVersion: v1\n",
+			refused: "Error from server (Forbidden): forbidden: User \"u-x\" cannot get path \"/version\"\n"}, AppfwRefused},
+		{"unauthorized", fakeAppfw{frameworks: "appfw\n", kf: "apiVersion: v1\n",
+			refused: "error: You must be logged in to the server (Unauthorized)\n"}, AppfwRefused},
 		{"rancher down", fakeAppfw{lsErr: errors.New("exit status 1")}, AppfwUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -80,8 +93,14 @@ func TestAppfwStatusFollowsRancherAndTheAPI(t *testing.T) {
 					t.Fatalf("kubeconfig %v %v", fi, err)
 				}
 			}
-			if c.want == AppfwUnreachable && st.Error == "" {
-				t.Fatalf("unreachable without a reason: %+v", st)
+			if (c.want == AppfwUnreachable || c.want == AppfwRefused) && st.Error == "" {
+				t.Fatalf("%s without a reason: %+v", c.want, st)
+			}
+			if c.f.refused != "" {
+				code := map[string]string{"forbidden": "403", "unauthorized": "401"}[c.name]
+				if !strings.HasPrefix(st.Error, code) {
+					t.Fatalf("reason %q does not say %s", st.Error, code)
+				}
 			}
 		})
 	}

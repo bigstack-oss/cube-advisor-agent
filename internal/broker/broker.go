@@ -393,7 +393,7 @@ python3 -c 'import json,sys; print(json.dumps({"args": sys.argv[1:]}))' "$@" |
 `
 	appfwro := `#!/bin/sh
 # appfw-ro: read-only kubectl on app-framework, where CubeCMP and CubeAIR run.
-#   appfw-ro status                         ready, unreachable, absent or unknown, as JSON
+#   appfw-ro status                         ready, refused, unreachable, absent or unknown, as JSON
 #   appfw-ro get pods -n cube-portal -o wide     appfw-ro describe pod -n NS POD
 #   appfw-ro logs -n NS POD --tail 200 [--previous]     appfw-ro events -A
 # Secrets, exec, port-forward, proxies to apps, watch and follow are refused.
