@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -104,31 +105,16 @@ func runCmd(args []string) int {
 	if _, err := openstack.ReadOpenrc(openstack.OpenrcPath); err == nil {
 		brk.OpenStack = openstack.NewAdmin(openstack.OpenrcPath)
 	}
-	if broker.KubeAvailable() {
-		brk.KubeRun = broker.LocalKubeRun
-	}
-	if broker.AppfwAvailable() {
-		brk.Appfw = &broker.Appfw{}
-	}
-	if err := brk.Start(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, "run: brokers not started: %v\n", err)
+	// k3s is installed at boot, often after the agent starts: kube-ro and
+	// appfw-ro are served from the start and advertised once available.
+	brk.KubeRun = broker.LocalKubeRun
+	brk.Appfw = &broker.Appfw{}
+	brokersStarted := brk.Start(context.Background())
+	if brokersStarted != nil {
+		fmt.Fprintf(os.Stderr, "run: brokers not started: %v\n", brokersStarted)
 	} else {
 		toolplane.SandboxBrokerDir = broker.DefaultDir
-		servedBrokers = []string{"prom", "ceph-ro", "host-ro", "net-ro"}
-		if broker.PeerReadsAvailable() {
-			servedBrokers = append(servedBrokers, tunnelproto.PeerReadsBroker, tunnelproto.PeerFactsBroker)
-		}
-		if brk.OpenStack != nil {
-			servedBrokers = append(servedBrokers, "os-ro")
-		}
-		if brk.KubeRun != nil {
-			servedBrokers = append(servedBrokers, "kube-ro")
-		}
-		if brk.Appfw != nil {
-			servedBrokers = append(servedBrokers, tunnelproto.AppfwBroker)
-			// One look at start, so the journal says what this node sees.
-			go brk.Appfw.Status(context.Background())
-		}
+		setServedBrokers(brokersNow(brk))
 	}
 	// Every per-cluster setting the operator configured, through the one path
 	// that reads them (ADR 0016). A setting absent from that list does not
@@ -167,18 +153,20 @@ func runCmd(args []string) int {
 	}
 	capabilities = append(capabilities, tunnelproto.ConsoleEchoState, tunnelproto.JobsCapability, tunnelproto.PackageReceiveCapability,
 		tunnelproto.UpdateReadsCapability)
-	hello := helloFor(id.ClusterID, fp)
 	url := "wss://" + serverAddr + tunnel.WSPath
 	// The websocket library dials the wss URL as https.
 	proxy, proxyLine := egressProxy(*dir, &neturl.URL{Scheme: "https", Host: serverAddr}, http.ProxyFromEnvironment)
 	fmt.Fprintf(os.Stderr, "run: %s\n", proxyLine)
 	httpClient := tunnel.NewTLSClientVia(tlsCfg, proxy)
+	var sentBrokers []string // the brokers the last Hello named
 	connect := func(ctx context.Context) (*tunnel.Session, error) {
 		conn, err := tunnel.DialWS(ctx, url, nil, httpClient)
 		if err != nil {
 			return nil, err
 		}
-		sess, err := tunnel.Dial(ctx, conn, helloWithWebTargets(hello, *webTargets))
+		h := helloFor(id.ClusterID, fp)
+		sentBrokers = h.Brokers
+		sess, err := tunnel.Dial(ctx, conn, helloWithWebTargets(h, *webTargets))
 		if err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -195,6 +183,10 @@ func runCmd(args []string) int {
 		Console: cons,
 		Web:     webHandler(*webTargets, id.NodeID, auditor),
 		Receive: &agent.Receiver{Audit: auditor},
+	}
+	brokersChanged := make(chan struct{}, 1)
+	if brokersStarted == nil {
+		go watchBrokers(ctx, brokerWatchEvery, func() []string { return brokersNow(brk) }, brk.Appfw, brokersChanged)
 	}
 	backoff := tunnel.DefaultBackoff()
 	guard := tunnel.DefaultFlapGuard()
@@ -229,9 +221,26 @@ func runCmd(args []string) int {
 		recordConsoleCA(*dir, *consoleCA, sess.Ack().ConsoleCA)
 		go enrollPeersOnce(ctx, *dir)
 		started := time.Now()
+		// A changed broker set reconnects, so the Hello names it.
+		sessDone := make(chan struct{})
+		go func(sent []string) {
+			for {
+				select {
+				case <-brokersChanged:
+					if !slices.Equal(sent, currentBrokers()) {
+						log.Printf("agent: brokers changed — reconnecting to report them")
+						_ = sess.Close()
+						return
+					}
+				case <-sessDone:
+					return
+				}
+			}
+		}(sentBrokers)
 		if err := srv.Serve(ctx, sess); err != nil {
 			log.Printf("agent: session ended: %v", err)
 		}
+		close(sessDone)
 		_ = sess.Close()
 		if d := guard.SessionEnded(time.Since(started)); d > 0 {
 			log.Printf("agent: session died young — waiting %s before reconnecting (another agent may hold this identity)",
@@ -291,7 +300,7 @@ func helloFor(clusterID, fingerprint string) tunnelproto.Hello {
 		Fingerprint:     fingerprint,
 		AgentVersion:    version,
 		ProtocolVersion: tunnelproto.Version,
-		Brokers:         servedBrokers,
+		Brokers:         currentBrokers(),
 		NodeRole:        nodeRole(),
 		Capabilities:    capabilities,
 	}
@@ -395,6 +404,3 @@ func webHandler(targets, nodeID string, a toolplane.Auditor) *console.WebHandler
 	h.DialTimeout = webRelayTimeout
 	return h
 }
-
-// servedBrokers is set once the brokers are serving.
-var servedBrokers []string
