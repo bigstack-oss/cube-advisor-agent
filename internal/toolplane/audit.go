@@ -49,16 +49,15 @@ type FileAuditor struct {
 // DefaultAuditPath is where the log lands on a CubeCOS node.
 const DefaultAuditPath = "/var/log/cube-advisor-agent/tool-calls.jsonl"
 
-// NewFileAuditor opens (creating if needed) an append-only log.
+// NewFileAuditor opens (creating if needed) an append-only log, rotated at
+// AuditMaxBytes keeping AuditKeep old files.
 func NewFileAuditor(path string) (*FileAuditor, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("toolplane: audit dir: %w", err)
 	}
-	// 0644: the customer must be able to read this without root. It contains
-	// what was asked and what ran, never tool output.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := openRotating(path, AuditMaxBytes, AuditKeep)
 	if err != nil {
-		return nil, fmt.Errorf("toolplane: open audit log: %w", err)
+		return nil, err
 	}
 	return &FileAuditor{w: f}, nil
 }
