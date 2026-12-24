@@ -143,6 +143,7 @@ func runCmd(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go jobs.Sweep(ctx)
+	go sweepStorageProbe(ctx)
 
 	// A node that reads its peers also relays consoles to them (ADR 0021).
 	cons := &console.Handler{NodeID: id.NodeID}
@@ -152,7 +153,7 @@ func runCmd(args []string) int {
 		capabilities = []string{tunnelproto.ConsoleRelay}
 	}
 	capabilities = append(capabilities, tunnelproto.ConsoleEchoState, tunnelproto.JobsCapability, tunnelproto.PackageReceiveCapability,
-		tunnelproto.UpdateReadsCapability)
+		tunnelproto.UpdateReadsCapability, tunnelproto.StorageProbeCapability)
 	url := "wss://" + serverAddr + tunnel.WSPath
 	// The websocket library dials the wss URL as https.
 	proxy, proxyLine := egressProxy(*dir, &neturl.URL{Scheme: "https", Host: serverAddr}, http.ProxyFromEnvironment)
