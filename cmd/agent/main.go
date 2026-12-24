@@ -75,6 +75,8 @@ func dispatch(args []string) int {
 		return statusCmd(args[1:])
 	case "job":
 		return jobCmd(args[1:])
+	case "storage-probe":
+		return storageProbeCmd(args[1:])
 	case "version", "-version", "--version":
 		fmt.Printf("cube-advisor-agent %s (%s)\n", version, commit)
 		return exitOK
@@ -97,6 +99,7 @@ func usage() {
   config  check [-dir <path>]
   status
   job     start|status|stop|list
+  storage-probe run|clean
   version
 `, version, exitTokenRefused, exitCheckUnsupported, exitNotTold)
 }
