@@ -7,7 +7,8 @@ names = ["%s-%d" % (prefix, i) for i in range(count)]
 out = {"write_ms": [], "read_ms": [], "error": ""}
 start = time.monotonic()
 cluster = rados.Rados(conffile="/etc/ceph/ceph.conf", conf={
-    "rados_osd_op_timeout": str(op), "rados_mon_op_timeout": str(op), "client_mount_timeout": str(op)})
+    # Ceph takes whole seconds only: "5.0" is refused.
+    k: str(int(op)) for k in ("rados_osd_op_timeout", "rados_mon_op_timeout", "client_mount_timeout")})
 cluster.connect()
 io = cluster.open_ioctx(pool)
 io.set_namespace(ns)

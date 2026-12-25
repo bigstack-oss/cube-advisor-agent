@@ -123,8 +123,9 @@ func run(ctx context.Context, stdin string, argv ...string) ([]byte, error) {
 	out, err := cmd.Output()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-		line, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n")
-		err = fmt.Errorf("%s: %w: %s", argv[0], err, line)
+		// The last line: a Python traceback names its cause there.
+		lines := strings.Split(strings.TrimSpace(string(ee.Stderr)), "\n")
+		err = fmt.Errorf("%s: %w: %s", argv[0], err, lines[len(lines)-1])
 	}
 	return out, err
 }
