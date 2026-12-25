@@ -112,6 +112,49 @@ func TestAProbeRemovesWhatItWrote(t *testing.T) {
 	}
 }
 
+// fakeRados stands in for the rados module; like Ceph it takes only whole
+// seconds for a timeout.
+const fakeRados = `
+import sys, types
+class IO:
+    def __init__(self): self.o = {}
+    def set_namespace(self, ns): pass
+    def write_full(self, n, d): self.o[n] = d
+    def read(self, n, size): return self.o[n]
+    def remove_object(self, n): del self.o[n]
+class Rados:
+    def __init__(self, conffile, conf):
+        for k, v in conf.items():
+            if not v.isdigit(): raise ValueError("invalid argument %s=%s" % (k, v))
+        if len(conf) != 3: raise ValueError("timeouts are missing")
+    def connect(self): pass
+    def open_ioctx(self, pool): return IO()
+m = types.ModuleType("rados"); m.Rados = Rados; sys.modules["rados"] = m
+`
+
+// The real script runs, with the arguments a probe gives it.
+// behaviour: INSIGHT-R14b
+func TestTheTimingScriptRuns(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	p, f := newProbe(t)
+	fake := p.Run
+	p.Run = func(ctx context.Context, stdin string, argv ...string) ([]byte, error) {
+		if argv[0] == "python3" {
+			return run(ctx, fakeRados+stdin, argv...)
+		}
+		return fake(ctx, stdin, argv...)
+	}
+	if res := p.Do(context.Background(), "run1"); res.Result != Done || f.held() != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	_, err := run(context.Background(), "raise ValueError('the cause')", "python3", "-I", "-")
+	if err == nil || !strings.HasSuffix(err.Error(), "ValueError: the cause") {
+		t.Fatalf("err = %v, want the cause of the traceback", err)
+	}
+}
+
 // A single-node cluster keeps one copy of everything.
 // behaviour: INSIGHT-R14
 func TestAProbeRunsOnAPoolWithOneCopy(t *testing.T) {
