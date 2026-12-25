@@ -112,6 +112,16 @@ func TestAProbeRemovesWhatItWrote(t *testing.T) {
 	}
 }
 
+// A single-node cluster keeps one copy of everything.
+// behaviour: INSIGHT-R14
+func TestAProbeRunsOnAPoolWithOneCopy(t *testing.T) {
+	p, f := newProbe(t)
+	f.pools = strings.Replace(okPools, `"size":3`, `"size":1`, 1)
+	if res := p.Do(context.Background(), "run1"); res.Result != Done || res.Pool != "cinder-volumes" || f.held() != 0 {
+		t.Fatalf("result = %+v, %d objects held", res, f.held())
+	}
+}
+
 func TestAProbeIsRefusedBeforeItWrites(t *testing.T) {
 	pool := func(old, new string) func(*fakeCeph) {
 		return func(f *fakeCeph) { f.pools = strings.Replace(okPools, old, new, 1) }
@@ -130,7 +140,6 @@ func TestAProbeIsRefusedBeforeItWrites(t *testing.T) {
 		"pool full":     {func(f *fakeCeph) { f.df = strings.Replace(okDF, "0.4", "0.7", 1) }, ReasonFull},
 		"no room":       {func(f *fakeCeph) { f.df = strings.ReplaceAll(okDF, "9000000000000", "9000") }, ReasonFull},
 		"erasure coded": {pool(`"type":1`, `"type":3`), ReasonNoPool},
-		"one copy":      {pool(`"size":3`, `"size":1`), ReasonNoPool},
 		"cache tier":    {pool(`"tiers":[]`, `"tiers":[9]`), ReasonNoPool},
 		"quota":         {pool(`"quota_max_bytes":0`, `"quota_max_bytes":5`), ReasonNoPool},
 		"not rbd":       {pool(`"rbd"`, `"rgw"`), ReasonNoPool},

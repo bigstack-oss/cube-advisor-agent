@@ -202,7 +202,6 @@ type pool struct {
 	ID        int                        `json:"pool_id"`
 	Name      string                     `json:"pool_name"`
 	Type      int                        `json:"type"`
-	Size      int                        `json:"size"`
 	CacheMode string                     `json:"cache_mode"`
 	TierOf    int                        `json:"tier_of"`
 	Tiers     []int                      `json:"tiers"`
@@ -212,7 +211,8 @@ type pool struct {
 	Apps      map[string]json.RawMessage `json:"application_metadata"`
 }
 
-// pickPool is the cluster's first plain replicated RBD pool with room.
+// pickPool is the cluster's first plain replicated RBD pool with room. One copy
+// is enough: the probe's objects hold nothing worth a second (single node).
 func (p *Probe) pickPool(ctx context.Context) (string, error) {
 	var df struct {
 		Stats struct {
@@ -240,7 +240,7 @@ func (p *Probe) pickPool(ctx context.Context) (string, error) {
 	full := false
 	for _, c := range pools {
 		_, rbd := c.Apps["rbd"]
-		if c.Type != 1 || c.Size < 2 || !rbd || strings.HasPrefix(c.Name, ".") || strings.HasPrefix(c.Name, "-") ||
+		if c.Type != 1 || !rbd || strings.HasPrefix(c.Name, ".") || strings.HasPrefix(c.Name, "-") ||
 			c.CacheMode != "none" && c.CacheMode != "" || c.TierOf > -1 || len(c.Tiers) > 0 ||
 			c.MaxBytes > 0 || c.MaxObj > 0 || len(c.Snaps) > 0 {
 			continue
